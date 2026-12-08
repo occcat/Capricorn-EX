@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+host/node_modules/
+
+# Build & Release outputs
+host/dist/
+dist/
+*.tsbuildinfo
+
+# Secrets & Local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# CET runtime & local user state (never ship in git or Nexus packages)
+mod/ipc/*.json
+mod/ipc/*.tmp
+mod/ipc/*.lock
+mod/data/settings.json
+mod/db.sqlite3
+mod/*.log
+
+# Local session, memory & agent runtime state
+.capricorn-runtime/
+sessions/
+memories/
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.log
