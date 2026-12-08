@@ -84,8 +84,10 @@ async function main(): Promise<void> {
       detectedSystemProxyWhenEnabled: systemProxy,
       activeGameOnlyTools: tools
     };
-    process.stdout.write(JSON.stringify(report, null, 2) + "\n");
-    return;
+    await new Promise<void>((resolve) => {
+      process.stdout.write(JSON.stringify(report, null, 2) + "\n", () => resolve());
+    });
+    process.exit(0);
   }
 
   const orchestrator = new CapricornOrchestrator({

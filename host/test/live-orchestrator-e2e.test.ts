@@ -146,10 +146,19 @@ describe("CapricornOrchestrator Full L2 Loopback (Fake GPT-Live WS + Fake Decisi
         })
       );
 
-      await new Promise((r) => setTimeout(r, 60));
-      const hudEnvelope = HostToModEnvelopeSchema.parse(
+      const hudDeadline = Date.now() + 2000;
+      let hudEnvelope = HostToModEnvelopeSchema.parse(
         JSON.parse(await readFile(path.join(ipcDir, "host-to-mod.json"), "utf8"))
       );
+      while (
+        Date.now() < hudDeadline &&
+        (hudEnvelope.hud.animation !== "speaking" || !hudEnvelope.hud.captionPrimary.includes("抹干净啦"))
+      ) {
+        await new Promise((r) => setTimeout(r, 25));
+        hudEnvelope = HostToModEnvelopeSchema.parse(
+          JSON.parse(await readFile(path.join(ipcDir, "host-to-mod.json"), "utf8"))
+        );
+      }
       expect(hudEnvelope.hud.animation).toBe("speaking");
       expect(hudEnvelope.hud.audioLevel).toBeGreaterThan(0.2);
       expect(hudEnvelope.hud.captionPrimary).toContain("抹干净啦");
