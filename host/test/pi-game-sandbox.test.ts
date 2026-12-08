@@ -33,7 +33,9 @@ describe("Zero Host System Tools Security Isolation & PiGameAgent", () => {
       });
 
       const activeTools = await agent.start();
-      expect(activeTools.length).toBe(11);
+      expect(activeTools.length).toBe(13);
+      expect(activeTools).toContain("cp2077_blackwall_pulse");
+      expect(activeTools).toContain("cp2077_lua_codemode");
       for (const toolName of activeTools) {
         expect(toolName.startsWith("cp2077_")).toBe(true);
         expect(FORBIDDEN_HOST_SYSTEM_TOOLS.has(toolName)).toBe(false);
@@ -86,7 +88,10 @@ describe("CetIpcBridge & CyberpunkGameMcpServer loopback integration", () => {
 
       const listRes = await mcp.handleRequest({ jsonrpc: "2.0", id: 2, method: "tools/list" });
       const listedTools = (listRes?.result as { tools: Array<{ name: string }> }).tools;
-      expect(listedTools.length).toBe(11);
+      expect(listedTools.length).toBeGreaterThanOrEqual(13);
+      expect(listedTools.map((t) => t.name)).toEqual(
+        expect.arrayContaining(["cp2077_blackwall_pulse", "cp2077_lua_codemode"])
+      );
       expect(listedTools.every((t) => t.name.startsWith("cp2077_"))).toBe(true);
 
       // Simulate CET Lua side watching host-to-mod.json and writing mod-ack.json

@@ -62,14 +62,15 @@ export class CapricornOrchestrator {
       baseUrl: options.openAiHttpBaseUrl,
       model: options.decisionModel ?? "gpt-6-luna",
       fetchFn: (url, init) => this.proxyController.fetch(url, init),
-      allowSwarmEyes: () => this.bridge.settings.allowSwarmEyes
+      allowSwarmEyes: () => this.bridge.settings.allowSwarmEyes,
+      allowBlackwall: () => this.bridge.settings.allowBlackwall
     });
     this.piAgent = new PiGameAgent({
       runtimeDir: options.runtimeDir,
       bridge: this.bridge,
       decisionRouter: this.decisionRouter,
       openAiApiKey: options.openAiApiKey,
-      openAiModelId: options.agentModel ?? "gpt-5.4"
+      openAiModelId: options.agentModel ?? "gpt-6.2-sol"
     });
   }
 
@@ -204,8 +205,12 @@ export class CapricornOrchestrator {
     if (this.liveClient?.isReady) {
       this.liveClient.appendCommentary(isolatedFact, delegationId);
     } else {
+      const replyAnimation =
+        decision.animation === "blackwall_breach" && this.bridge.settings.allowBlackwall
+          ? "blackwall_breach"
+          : "playful";
       await this.bridge.updateHud({
-        animation: "playful",
+        animation: replyAnimation,
         speaker: "capri",
         captionPrimary: isolatedFact
       });

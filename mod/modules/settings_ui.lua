@@ -10,7 +10,8 @@ local M = {
 
 local ANIM_LIST = {
     "idle", "listening", "speaking", "thinking",
-    "playful", "teasing", "combat_high", "swarm_eyes"
+    "playful", "teasing", "combat_high", "swarm_eyes",
+    "blackwall_breach"
 }
 local LANG_CODES = { "zh", "en" }
 local LANG_LABELS = { "简体中文", "English" }
@@ -126,6 +127,18 @@ function M.setupNativeSettings(config, hud)
         end
     )
 
+    M.optionRefs.enableLuaCodeMode = ns.addSwitch(
+        "/capricorn_ex/core",
+        i18n.t("opt_lua_codemode"),
+        i18n.t("opt_lua_codemode_desc"),
+        config.values.enableLuaCodeMode,
+        true,
+        function(state)
+            config.values.enableLuaCodeMode = state
+            config.save()
+        end
+    )
+
     -- 2. Network Proxy (Default: direct, One-Click Follow System Proxy)
     M.optionRefs.followSystemProxy = ns.addSwitch(
         "/capricorn_ex/proxy",
@@ -228,6 +241,18 @@ function M.setupNativeSettings(config, hud)
         end
     )
 
+    M.optionRefs.allowBlackwall = ns.addSwitch(
+        "/capricorn_ex/hud",
+        i18n.t("opt_blackwall"),
+        i18n.t("opt_blackwall_desc"),
+        config.values.allowBlackwall,
+        true,
+        function(state)
+            config.values.allowBlackwall = state
+            config.save()
+        end
+    )
+
     ns.addButton(
         "/capricorn_ex/hud",
         i18n.t("opt_preview_anim"),
@@ -291,7 +316,7 @@ function M.syncOptionToNative(refKey, val)
 end
 
 function M.drawStudioWindow(config, hud, hostState)
-    ImGui.SetNextWindowSize(460, 440, ImGuiCond.FirstUseEver)
+    ImGui.SetNextWindowSize(460, 480, ImGuiCond.FirstUseEver)
     local shouldDraw = ImGui.Begin("Capricorn-EX Studio (摩羯控制台)")
     if shouldDraw then
         local online = hostState and hostState.hostOnline
@@ -310,6 +335,13 @@ function M.drawStudioWindow(config, hud, hostState)
                     config.values.enabled = enabledVal
                     config.save()
                     M.syncOptionToNative("enabled", enabledVal)
+                end
+
+                local luaModeVal, luaModeChanged = ImGui.Checkbox("启用语音 CET Lua Code Mode 沙箱", config.values.enableLuaCodeMode)
+                if luaModeChanged then
+                    config.values.enableLuaCodeMode = luaModeVal
+                    config.save()
+                    M.syncOptionToNative("enableLuaCodeMode", luaModeVal)
                 end
 
                 local followSys = (config.values.proxyMode == "system")
@@ -372,6 +404,13 @@ function M.drawStudioWindow(config, hud, hostState)
                     M.syncOptionToNative("swarmEyes", swarmVal)
                 end
 
+                local bwVal, bwChanged = ImGui.Checkbox("允许黑墙协议与侵蚀投影", config.values.allowBlackwall)
+                if bwChanged then
+                    config.values.allowBlackwall = bwVal
+                    config.save()
+                    M.syncOptionToNative("allowBlackwall", bwVal)
+                end
+
                 local nextScale, scaleUsed = ImGui.SliderFloat("HUD 缩放", config.values.hudScale, 0.6, 1.6, "%.2f")
                 if scaleUsed then
                     config.values.hudScale = nextScale
@@ -379,12 +418,12 @@ function M.drawStudioWindow(config, hud, hostState)
                     M.syncOptionToNative("hudScale", nextScale)
                 end
 
-                ImGui.Text("点击实时预览 8 种程序化动画状态：")
+                ImGui.Text("点击实时预览 9 种程序化动画状态：")
                 for i, stateName in ipairs(ANIM_LIST) do
                     if ImGui.Button(stateName, 102, 26) then
                         hud.triggerPreview(stateName, ImGui.GetTime())
                     end
-                    if i % 4 ~= 0 then
+                    if i % 4 ~= 0 and i < #ANIM_LIST then
                         ImGui.SameLine()
                     end
                 end

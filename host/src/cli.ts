@@ -36,40 +36,159 @@ function resolveRuntimeDir(): string {
   return path.join(os.homedir(), ".local", "share", "CapricornEX");
 }
 
+interface CliFlags {
+  ipcDir?: string;
+  offlineSimulate?: boolean;
+  textOnly: boolean;
+}
+
+function parseBooleanFlag(raw: string): boolean | undefined {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1" || normalized === "yes") return true;
+  if (normalized === "false" || normalized === "0" || normalized === "no") return false;
+  return undefined;
+}
+
+function parseCliFlags(args: readonly string[]): CliFlags {
+  let ipcDir: string | undefined;
+  let offlineSimulate: boolean | undefined;
+  let textOnly = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg) continue;
+
+    if (arg === "--text-only") {
+      textOnly = true;
+      continue;
+    }
+
+    if (arg === "--ipc-dir") {
+      const next = args[i + 1];
+      if (next && !next.startsWith("--")) {
+        ipcDir = path.resolve(next);
+        i += 1;
+      }
+      continue;
+    }
+
+    if (arg.startsWith("--ipc-dir=")) {
+      const val = arg.slice("--ipc-dir=".length).trim();
+      if (val) {
+        ipcDir = path.resolve(val);
+      }
+      continue;
+    }
+
+    if (arg === "--no-offline-simulate") {
+      offlineSimulate = false;
+      continue;
+    }
+
+    if (arg === "--offline-simulate") {
+      const next = args[i + 1];
+      if (next && !next.startsWith("--")) {
+        const parsed = parseBooleanFlag(next);
+        if (parsed !== undefined) {
+          offlineSimulate = parsed;
+          i += 1;
+          continue;
+        }
+      }
+      offlineSimulate = true;
+      continue;
+    }
+
+    if (arg.startsWith("--offline-simulate=")) {
+      const parsed = parseBooleanFlag(arg.slice("--offline-simulate=".length));
+      if (parsed !== undefined) {
+        offlineSimulate = parsed;
+      }
+      continue;
+    }
+  }
+
+  return {
+    ...(ipcDir !== undefined ? { ipcDir } : {}),
+    ...(offlineSimulate !== undefined ? { offlineSimulate } : {}),
+    textOnly
+  };
+}
+
 async function main(): Promise<void> {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   loadDotEnv(repoRoot);
 
-  const subcommand = process.argv[2] ?? "run";
+  const rawArg2 = process.argv[2];
+  const hasExplicitSubcommand = rawArg2 !== undefined && !rawArg2.startsWith("--");
+  const subcommand = hasExplicitSubcommand ? rawArg2 : "run";
+  const cliFlags = parseCliFlags(hasExplicitSubcommand ? process.argv.slice(3) : process.argv.slice(2));
+
   const runtimeDir = resolveRuntimeDir();
   const soulPath = existsSync(path.join(repoRoot, "SOUL.md"))
     ? path.join(repoRoot, "SOUL.md")
     : path.resolve(process.cwd(), "SOUL.md");
   const paths = await discoverCyberpunkPaths({ fallbackRuntimeDir: runtimeDir });
+  const resolvedIpcDir = cliFlags.ipcDir ?? paths.ipcDir;
+  const resolvedOfflineSimulate =
+    cliFlags.offlineSimulate ?? (cliFlags.ipcDir !== undefined ? false : !paths.gameDir);
+  const resolvedAgentModel = process.env.CAPRICORN_AGENT_MODEL ?? "gpt-6.2-sol";
 
   if (subcommand === "mcp") {
-    const bridge = new CetIpcBridge({ ipcDir: paths.ipcDir, offlineSimulate: true });
+    const bridge = new CetIpcBridge({
+      ipcDir: resolvedIpcDir,
+      offlineSimulate: resolvedOfflineSimulate
+    });
     const mcp = new CyberpunkGameMcpServer(bridge);
     const rl = readline.createInterface({ input: process.stdin, terminal: false });
-    rl.on("line", async (line) => {
-      if (!line.trim()) return;
-      const req = JSON.parse(line) as JsonRpcRequest;
-      const res = await mcp.handleRequest(req);
-      if (res) {
-        process.stdout.write(JSON.stringify(res) + "\n");
-      }
+    let requestChain: Promise<void> = Promise.resolve();
+
+    rl.on("line", (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      requestChain = requestChain
+        .then(async () => {
+          let req: JsonRpcRequest;
+          try {
+            req = JSON.parse(trimmed) as JsonRpcRequest;
+          } catch {
+            process.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: null,
+                error: { code: -32700, message: "Invalid JSON-RPC payload" }
+              }) + "\n"
+            );
+            return;
+          }
+          const res = await mcp.handleRequest(req);
+          if (res) {
+            process.stdout.write(JSON.stringify(res) + "\n");
+          }
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          process.stderr.write(`[Capricorn-EX MCP] Request handling error: ${message}\n`);
+        });
+    });
+
+    rl.on("close", () => {
+      void requestChain.finally(() => {
+        void bridge.close();
+      });
     });
     return;
   }
 
   if (subcommand === "doctor") {
     const systemProxy = await probeSystemProxy();
-    const bridge = new CetIpcBridge({ ipcDir: paths.ipcDir, offlineSimulate: true });
+    const bridge = new CetIpcBridge({ ipcDir: resolvedIpcDir, offlineSimulate: true });
     const agent = new PiGameAgent({
       runtimeDir,
       bridge,
       decisionRouter: new OpenAiDecisionRouter(),
-      openAiApiKey: process.env.OPENAI_API_KEY
+      openAiApiKey: process.env.OPENAI_API_KEY,
+      openAiModelId: resolvedAgentModel
     });
     const tools = await agent.start();
     agent.dispose();
@@ -79,6 +198,7 @@ async function main(): Promise<void> {
       platform: process.platform,
       soulFound: existsSync(soulPath),
       openAiKeyConfigured: Boolean(process.env.OPENAI_API_KEY),
+      agentModel: resolvedAgentModel,
       gameDiscovery: paths,
       defaultProxyMode: "direct",
       detectedSystemProxyWhenEnabled: systemProxy,
@@ -93,18 +213,18 @@ async function main(): Promise<void> {
   const orchestrator = new CapricornOrchestrator({
     soulPath,
     runtimeDir,
-    ipcDir: paths.ipcDir,
+    ipcDir: resolvedIpcDir,
     openAiApiKey: process.env.OPENAI_API_KEY,
     liveModel: process.env.CAPRICORN_LIVE_MODEL ?? "gpt-live-1.1",
     decisionModel: process.env.CAPRICORN_DECISION_MODEL ?? "gpt-6-luna",
-    agentModel: process.env.CAPRICORN_AGENT_MODEL ?? "gpt-5.4",
-    enableNativeAudio: subcommand === "run" && !process.argv.includes("--text-only"),
-    offlineSimulateIpc: !paths.gameDir
+    agentModel: resolvedAgentModel,
+    enableNativeAudio: subcommand === "run" && !cliFlags.textOnly,
+    offlineSimulateIpc: resolvedOfflineSimulate
   });
 
   await orchestrator.start();
   process.stderr.write(
-    `[Capricorn-EX] Host ready | IPC: ${paths.ipcDir} | Proxy: ${orchestrator.proxyController.summaryBadge}\n`
+    `[Capricorn-EX] Host ready | IPC: ${resolvedIpcDir} | Proxy: ${orchestrator.proxyController.summaryBadge}\n`
   );
 
   if (subcommand === "repl") {
