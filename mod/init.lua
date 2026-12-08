@@ -9,7 +9,7 @@ local hud = require("modules/hud")
 local settingsUi = require("modules/settings_ui")
 
 local CapricornEX = {
-    version = "0.1.0",
+    version = "0.2.0",
     overlayOpen = false,
     ipcTimer = 0.0,
     telemetryTimer = 0.0

@@ -12,9 +12,9 @@ node scripts/pack-nexus.mjs
 
 脚本将在 `dist/` 下产出两个干净的发行包（自动剔除 `.env`、`settings.json`、`ipc/*.json`、会话记忆与一切开发缓存）：
 
-1. `dist/Capricorn-EX-CET-Mod-v0.1.0.zip`
+1. `dist/Capricorn-EX-CET-Mod-v0.2.0.zip`
    - 内部顶层路径严格为 `bin/x64/plugins/cyber_engine_tweaks/mods/CapricornEX/...`，玩家使用 Vortex 安装或解压至《赛博朋克 2077》根目录即可生效。
-2. `dist/Capricorn-EX-Companion-Host-v0.1.0.zip`
-   - 包含编译后的独立宿主程序、`SOUL.md`、`.env.example` 与 Windows 双击启动脚本 `start-host.cmd` / `start-host.ps1`（内置 Steam `libraryfolders.vdf` 与 GOG 注册表游戏路径自动探测，以及免编译 `.NET WinMM` 24kHz 音频桥）。
+2. `dist/Capricorn-EX-Companion-Host-v0.2.0.zip`
+   - 包含编译后的独立宿主程序、`skills/` 原生 Skill Over MCP 技能手册、`SOUL.md`、`.env.example` 与 Windows 双击启动脚本 `start-host.cmd` / `start-host.ps1`（内置 Steam `libraryfolders.vdf` 与 GOG 注册表游戏路径自动探测，以及免编译 `.NET WinMM` 24kHz 音频桥）。
 
 Nexus Mods 上传页面可直接粘贴 [`docs/nexus-description.bbcode`](nexus-description.bbcode) 中的 BBCode 排版文案。

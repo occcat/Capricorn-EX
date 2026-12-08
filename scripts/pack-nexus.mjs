@@ -10,7 +10,7 @@ const distDir = path.join(repoRoot, "dist");
 const stagingDir = path.join(distDir, "staging");
 
 const pkg = JSON.parse(readFileSync(path.join(hostDir, "package.json"), "utf8"));
-const version = pkg.version || "0.1.0";
+const version = pkg.version || "0.2.0";
 
 const tscBin = path.join(hostDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
 if (existsSync(tscBin)) {
