@@ -1,6 +1,7 @@
 # Dependencies
 node_modules/
 host/node_modules/
+host/node_modules
 
 # Build & Release outputs
 host/dist/

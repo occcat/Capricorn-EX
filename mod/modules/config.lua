@@ -37,7 +37,7 @@ local function writeFileSafe(path, content)
 end
 
 function M.nowMs()
-    return math.floor(os.clock() * 1000)
+    return (os.time() * 1000) + (math.floor(os.clock() * 1000) % 1000)
 end
 
 function M.load()

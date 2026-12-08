@@ -91,7 +91,7 @@ function M.pollAndExecute(actionExecutor)
     if executedAny then
         writeAll(M.modAckPath, jsonCodec.encode({
             ackSeq = M.lastSeqHandled,
-            updatedAtMs = math.floor(os.clock() * 1000),
+            updatedAtMs = (os.time() * 1000) + (math.floor(os.clock() * 1000) % 1000),
             results = M.recentResults
         }))
     end

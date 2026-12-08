@@ -7,13 +7,18 @@ local M = {
     eventHistory = {}
 }
 
+local function wallNowMs()
+    return (os.time() * 1000) + (math.floor(os.clock() * 1000) % 1000)
+end
+
 local function pushEvent(kind, detail)
+    local nowMs = wallNowMs()
     M.eventSeq = M.eventSeq + 1
     table.insert(M.eventHistory, {
-        id = string.format("cet_evt_%d_%d", math.floor(os.clock() * 1000), M.eventSeq),
+        id = string.format("cet_evt_%d_%d", nowMs, M.eventSeq),
         kind = kind,
         detail = detail or "",
-        timestampMs = math.floor(os.clock() * 1000)
+        timestampMs = nowMs
     })
     while #M.eventHistory > 10 do
         table.remove(M.eventHistory, 1)
@@ -21,7 +26,7 @@ local function pushEvent(kind, detail)
 end
 
 function M.collect()
-    local nowMs = math.floor(os.clock() * 1000)
+    local nowMs = wallNowMs()
     local snapshot = {
         timestampMs = nowMs,
         inGame = false,
