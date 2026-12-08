@@ -138,7 +138,7 @@ export class PiGameAgent {
     );
     const text = utterance.toLowerCase();
 
-    if (/清.*通缉|消星|抹.*通缉/.test(text)) {
+    if (/清.*通缉|通缉.*清|消星|消.*通缉|抹.*通缉/.test(text)) {
       const res = await tools.get("cp2077_set_wanted_level")!.invoke({ stars: 0 });
       return res.worldFact;
     }

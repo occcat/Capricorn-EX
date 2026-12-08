@@ -42,7 +42,7 @@ export function localHeuristicDecision(
 ): TurnDecision {
   const text = utterance.trim().toLowerCase();
 
-  const fastPatterns = /叫车|召唤.*车|来辆车|清.*通缉|消星|消掉通缉|加点钱|给点钱|刷.*钱|欧金|回血|补血|加满血|改.*天气|下雨|天亮|天黑|调时间/;
+  const fastPatterns = /叫车|召唤.*车|车.*召唤|来辆车|清.*通缉|通缉.*清|消星|消.*通缉|抹.*通缉|加点钱|给点钱|刷.*钱|欧金|回血|补血|加满血|改.*天气|下雨|天亮|天黑|调时间/;
   const agentPatterns = /武器|武士刀|义体|背包|配一套|传送|瞬移|任务|图鉴|查一下|属性|护甲|耐力|套装|帮我弄/;
   const memoryPatterns = /记住|我喜欢|我最讨厌|以后都|答应我|上次我们|别忘了|我的流派/;
   const swarmPatterns = /灵魂杀手|soulkiller|荒坂|恭子|kyoko|你到底是什么|真身|芯片覆写|怪物|多少双眼睛/;

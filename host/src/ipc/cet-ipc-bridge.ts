@@ -26,6 +26,9 @@ export class CetIpcBridge {
   private readonly offlineSimulate: boolean;
   private nextSeq = 1;
   private lastAckSeq = 0;
+  private writeCounter = 0;
+  private writeChain: Promise<void> = Promise.resolve();
+  private closed = false;
   private pendingCommands: GameCommand[] = [];
   private readonly seenEventIds = new Set<string>();
   private hud: HudDirective = {
@@ -177,20 +180,30 @@ export class CetIpcBridge {
     };
   }
 
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.writeChain;
+  }
+
   private async flushHostEnvelope(): Promise<void> {
-    await this.ensureDir();
-    const payload = HostToModEnvelopeSchema.parse({
-      seq: this.nextSeq - 1,
-      updatedAtMs: Date.now(),
-      hostOnline: true,
-      proxySummary: this.proxySummary,
-      hud: this.hud,
-      commands: this.pendingCommands
+    const task = this.writeChain.then(async () => {
+      if (this.closed) return;
+      await this.ensureDir();
+      const payload = HostToModEnvelopeSchema.parse({
+        seq: this.nextSeq - 1,
+        updatedAtMs: Date.now(),
+        hostOnline: true,
+        proxySummary: this.proxySummary,
+        hud: this.hud,
+        commands: this.pendingCommands
+      });
+      const filePath = path.join(this.ipcDir, "host-to-mod.json");
+      const tempPath = `${filePath}.${process.pid}.${++this.writeCounter}.tmp`;
+      await writeFile(tempPath, JSON.stringify(payload, null, 2), "utf8");
+      await rename(tempPath, filePath);
     });
-    const filePath = path.join(this.ipcDir, "host-to-mod.json");
-    const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tempPath, JSON.stringify(payload, null, 2), "utf8");
-    await rename(tempPath, filePath);
+    this.writeChain = task.catch(() => undefined);
+    await task;
   }
 }
 
