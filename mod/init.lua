@@ -1,0 +1,69 @@
+-- Capricorn-EX (摩羯 / Project Capricorn) Cyber Engine Tweaks Mod
+-- OpenAI GPT-Live Voice Companion + Procedural Holo-Avatar + Native Settings UI
+
+local config = require("modules/config")
+local ipc = require("modules/ipc")
+local telemetry = require("modules/telemetry")
+local actions = require("modules/actions")
+local hud = require("modules/hud")
+local settingsUi = require("modules/settings_ui")
+
+local CapricornEX = {
+    version = "0.1.0",
+    overlayOpen = false,
+    ipcTimer = 0.0,
+    telemetryTimer = 0.0
+}
+
+registerInput("capricorn_ptt_hold", "Capricorn-EX: 按住与摩羯说话 (Push-to-Talk)", function(isDown)
+    config.values.pttPressed = (isDown == true)
+    config.syncToIpc()
+end)
+
+registerHotkey("capricorn_toggle_hud", "Capricorn-EX: 切换摩羯全息 HUD 显隐", function()
+    config.values.hudVisible = not config.values.hudVisible
+    config.save()
+    settingsUi.syncOptionToNative("hudVisible", config.values.hudVisible)
+end)
+
+registerForEvent("onInit", function()
+    config.load()
+    settingsUi.setupNativeSettings(config, hud)
+    print(string.format("[Capricorn-EX] v%s initialized (proxyMode=%s)", CapricornEX.version, tostring(config.values.proxyMode)))
+end)
+
+registerForEvent("onOverlayOpen", function()
+    CapricornEX.overlayOpen = true
+end)
+
+registerForEvent("onOverlayClose", function()
+    CapricornEX.overlayOpen = false
+end)
+
+registerForEvent("onUpdate", function(delta)
+    if not config.values.enabled then
+        return
+    end
+
+    CapricornEX.ipcTimer = CapricornEX.ipcTimer + delta
+    if CapricornEX.ipcTimer >= 0.05 then
+        CapricornEX.ipcTimer = 0.0
+        ipc.pollAndExecute(actions.execute)
+    end
+
+    CapricornEX.telemetryTimer = CapricornEX.telemetryTimer + delta
+    if CapricornEX.telemetryTimer >= 0.50 then
+        CapricornEX.telemetryTimer = 0.0
+        local snap = telemetry.collect()
+        ipc.writeTelemetry(snap)
+    end
+end)
+
+registerForEvent("onDraw", function()
+    hud.draw(config.values, ipc.hostState, CapricornEX.overlayOpen)
+    if CapricornEX.overlayOpen then
+        settingsUi.drawStudioWindow(config, hud, ipc.hostState)
+    end
+end)
+
+return CapricornEX
