@@ -1,6 +1,6 @@
 # Capricorn-EX（摩羯）Skill Over MCP 24 场景盲测迭代与 48 场 A/B 评测报告
 
-> **评测基线版本**：Capricorn-EX v0.1.0（分支 `blackwall-cet-lua-codemode`）
+> **评测交付版本**：Capricorn-EX v0.2.0（黑墙协议、CET Lua Code Mode 与原生 Skill Over MCP 版）
 > **盲测执行模型**：`magpie/codex/gpt-6.2-sol`（隔离 `pi` CLI 无宿主工具纯 MCP 盲测进程）
 > **仿真世界后端**：独立无头 LuaJIT 2.1 `HeadlessCetSimulator`（加载真实 `mod/init.lua` 与 RED4 运行时引擎）
 > **最终 A/B Run ID**：`debd923c`（生成时间：`2026-12-08T15:06:41.843Z`，48 场同场对照，并发度 `6`）

@@ -1,27 +1,27 @@
-[size=6][b]Capricorn-EX — 摩羯 (Project Capricorn) Live Voice AI Companion[/b][/size]
+[size=6][b]Capricorn-EX v0.2.0 — 摩羯 (Project Capricorn) Live Voice AI & Blackwall Companion[/b][/size]
 [i]"We're sharing the same pink and squishy CPU. Relax — I'm willing to ride shotgun."[/i]
 
-受《赛博朋克：边缘行者 2》荒坂「摩羯计划（Project Capricorn）」启发打造的《赛博朋克 2077》脑内全双工实时语音伴侣 Mod。基于 OpenAI GPT-Live、Decisions 人设隔离架构与纯游戏沙箱 Pi Agent 驱动，配有游戏内程序化全息动画 HUD 与原生 Mods 设置页。
+受《赛博朋克：边缘行者 2》荒坂「摩羯计划（Project Capricorn）」与《往日之影》黑墙协议启发打造的《赛博朋克 2077》脑内全双工实时语音伴侣 Mod。基于 OpenAI GPT-Live、Decisions 人设隔离架构、纯游戏沙箱 Pi Agent（默认 [font=Courier New]gpt-6.2-sol[/font]）与原生 Skill Over MCP 驱动，配有九态程序化全息动画 HUD 与原生 Mods 设置页。
 
-[size=5][b]核心特性[/b][/size]
+[size=5][b]核心特性 (v0.2.0 新增黑墙与语音 Lua 战术编排)[/b][/size]
 [list]
-[*][b]全双工脑内语音互动[/b]：支持按键说话（PTT）与自由麦（VAD），随时开口打断，摩羯以符合《边缘行者 2》原著灵魂设定（SOUL.md）的语气实时回应。
-[*][b]8 态程序化全息 Relic 动画 HUD[/b]：包含呼吸悬浮、倾听声波、实时语音口型包络律动、毒舌残影、战斗高频脉冲以及可独立开关的第 4 集「多眼真身」故障彩蛋。
-[*][b]人设输出隔离与长期对话记忆[/b]：后台借助 OpenAI Decisions 路由动作并净化一切底层代码术语，跨启动记住你的流派喜好与夜之城共同经历。
-[*][b]纯游戏沙箱控制（100% 宿主机安全隔离）[/b]：摩羯可帮你发放装备、召唤载具、消除 NCPD 通缉、传送、调整时间天气与读取状态，[b]严禁且物理剥离任何真实操作系统文件/命令权限[/b]。
-[*][b]原生游戏内设置页 + 一键跟随系统代理[/b]：完整集成 Native Settings UI（主菜单 Mods 页）与 CET 控制台双面板；网络代理默认关闭（直连），支持在游戏设置里一键开启「跟随系统代理」免重启生效。
+[*][b]全双工脑内语音互动[/b]：支持按键说话（PTT）与自由麦（VAD），随时开口打断，摩羯以符合原著灵魂设定（SOUL.md）的红衣少女语气实时回应。
+[*][b]9 态程序化全息 Relic 动画 HUD[/b]：涵盖呼吸悬浮、倾听声波、实时语音口型律动、毒舌残影、战斗高频脉冲、第 4 集「多眼真身」故障彩蛋以及第 9 态 [b]黑墙数据侵蚀投影 (blackwall_breach)[/b]。
+[*][b]《往日之影》黑墙协议与平民零误伤铁律[/b]：支持一键配齐军用科技「篇章」Mk.6、厄瑞玻斯、黑墙网关芯片三件套，释放自动识别敌我、严格保护无辜路人的范围黑墙脉冲。
+[*][b]语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙[/b]：一句话编排「瘫痪摄像头 + 开启斯安威斯坦慢动作 + 瞬移狙击手身后背刺」等复合连招；内置宿主词法防火墙 + CET 50,000 步熔断沙箱，100% 物理剥离任何真实操作系统文件/命令权限并锁死主线存档安全。
+[*][b]原生游戏内设置页 + 一键跟随系统代理[/b]：完整集成 Native Settings UI（主菜单与暂停菜单 Mods 页）与 CET 控制台双面板；网络代理默认关闭（直连），支持一键开启「跟随系统代理」及独立开关黑墙协议与 Lua 战术沙箱。
 [/list]
 
 [size=5][b]前置依赖[/b][/size]
 [list]
-[*][b]必选[/b]：Cyber Engine Tweaks (v1.30+，已在 v1.38.1 验证)
+[*][b]必选[/b]：Cyber Engine Tweaks (v1.30+，已在 v1.38.1 及无头 LuaJIT 2.1 引擎验证)
 [*][b]推荐（可选）[/b]：Native Settings UI (v1.96+，用于开启主菜单与暂停菜单原生 Mods 设置页；未安装时自动回退至 CET 控制台内置设置窗口)
 [*][b]宿主运行环境[/b]：Windows 10/11 + Node.js 22+ + 你自己的 OpenAI API Key
 [/list]
 
 [size=5][b]安装步骤[/b][/size]
 [list=1]
-[*]使用 Vortex 安装 [b]Capricorn-EX-CET-Mod[/b]，或将其解压到《赛博朋克 2077》游戏根目录。
-[*]解压 [b]Capricorn-EX-Companion-Host[/b] 到任意目录，将 [font=Courier New].env.example[/font] 复制为 [font=Courier New].env[/font] 并填入你的 [font=Courier New]OPENAI_API_KEY[/font]。
-[*]双击运行 [font=Courier New]start-host.cmd[/font]（自动探测 Steam / GOG 游戏目录），启动游戏即可在「Mods -> Capricorn-EX」中调节语音、动画与系统代理设置。
+[*]使用 Vortex 安装 [b]Capricorn-EX-CET-Mod-v0.2.0.zip[/b]，或将其解压到《赛博朋克 2077》游戏根目录。
+[*]解压 [b]Capricorn-EX-Companion-Host-v0.2.0.zip[/b] 到任意目录，将 [font=Courier New].env.example[/font] 复制为 [font=Courier New].env[/font] 并填入你的 [font=Courier New]OPENAI_API_KEY[/font]。
+[*]双击运行 [font=Courier New]scripts\start-host.cmd[/font]（自动探测 Steam / GOG 游戏目录），启动游戏即可在「Mods -> Capricorn-EX」中调节语音、黑墙协议、动画与系统代理设置。
 [/list]

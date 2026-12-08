@@ -29,8 +29,8 @@ Capricorn-EX 运行在 Windows 10/11《赛博朋克 2077》（Steam / GOG）环�
 **1.1 从发行包直接安装（Nexus Mods / Vortex / 手动解压）**
 
 1. 确保游戏已安装 **Cyber Engine Tweaks（v1.38+）**；推荐同时安装 **Native Settings UI（v1.96+）** 以开启游戏主菜单原生 `Mods` 设置页（未安装时会自动回退到 CET 控制台内置工作台）。
-2. 用 Vortex 安装 `Capricorn-EX-CET-Mod-v0.1.0.zip`，或直接解压到《赛博朋克 2077》游戏根目录（自动落位至 `bin/x64/plugins/cyber_engine_tweaks/mods/CapricornEX/`）。
-3. 解压 `Capricorn-EX-Companion-Host-v0.1.0.zip`，复制 `.env.example` 为 `.env` 并填入你的 `OPENAI_API_KEY`，双击 `scripts/start-host.cmd` 即可（自动探测 Steam 与 GOG 游戏目录，使用 Windows 内置 `.NET WinMM` 音频桥，无需安装 C++ 编译链或 FFmpeg）。
+2. 用 Vortex 安装 `Capricorn-EX-CET-Mod-v0.2.0.zip`，或直接解压到《赛博朋克 2077》游戏根目录（自动落位至 `bin/x64/plugins/cyber_engine_tweaks/mods/CapricornEX/`）。
+3. 解压 `Capricorn-EX-Companion-Host-v0.2.0.zip`，复制 `.env.example` 为 `.env` 并填入你的 `OPENAI_API_KEY`，双击 `scripts/start-host.cmd` 即可（自动探测 Steam 与 GOG 游戏目录，使用 Windows 内置 `.NET WinMM` 音频桥，无需安装 C++ 编译链或 FFmpeg）。
 
 **1.2 从源码构建与一键热部署（开发者模式）**
 
