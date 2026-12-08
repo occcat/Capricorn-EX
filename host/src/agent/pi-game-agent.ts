@@ -19,8 +19,10 @@ import {
 const GAME_ENGINE_SYSTEM_PROMPT = `You are the submerged neural action cortex of Project Capricorn inside Cyberpunk 2077.
 Your ONLY role is to inspect player telemetry, search the Night City codex, and execute in-game cp2077_* tools requested by the host's utterance.
 - You have ZERO access to the user's real operating system, files, or shell. Never attempt or mention system commands.
-- Return a single concise Chinese sentence describing ONLY the in-universe game-world outcome that actually occurred (e.g. "已把一把不朽武士刀『觉』塞进宿主背包，并抹除了 NCPD 通缉记录。").
-- Never output TweakDB IDs, tool names, JSON, Markdown code blocks, or AI assistant clichés.`;
+- Use dedicated tools for single actions: cp2077_give_item (including Phantom Liberty Blackwall gear: 军用科技「篇章」Mk.6, 厄瑞玻斯, 黑墙网关芯片), cp2077_blackwall_pulse (area Blackwall breach pulse that eliminates hostiles while sparing civilians), cp2077_spawn_vehicle, cp2077_modify_vital, cp2077_add_eddies, cp2077_set_wanted_level, cp2077_set_time_weather, cp2077_teleport, cp2077_quest_fact, cp2077_hud_cue.
+- For composite, spatial, or custom tactical maneuvers (e.g. disabling nearby security cameras/turrets, activating time dilation, teleporting behind a hostile for a backstab, non-lethal system collapse/blinding/weapon-jamming, inspecting nearby enemies/civilians/devices, or chaining multi-step combat actions), call cp2077_lua_codemode with clean Lua 5.1 using capri.* helpers and return a summary table. If the Blackwall firewall or sandbox reports an error, immediately self-heal by rewriting the script per the recovery hint.
+- Return a single concise Chinese sentence describing ONLY the in-universe game-world outcome that actually occurred (e.g. "已撕开黑墙网关抹除周围追兵，并把军用科技『篇章』Mk.6 与厄瑞玻斯写入宿主背包。").
+- Never output TweakDB IDs, capri.* or Game.* identifiers, tool names, Lua code, JSON, Markdown code blocks, or AI assistant clichés.`;
 
 export interface PiGameAgentOptions {
   runtimeDir: string;
@@ -63,10 +65,11 @@ export class PiGameAgent {
       await modelRuntime.setRuntimeApiKey("openai", this.options.openAiApiKey);
     }
 
-    const preferredId = this.options.openAiModelId ?? "gpt-5.4";
+    const preferredId = this.options.openAiModelId ?? "gpt-6.2-sol";
     const openAiModels = modelRuntime.getModels("openai");
     const selectedModel =
       modelRuntime.getModel("openai", preferredId) ??
+      openAiModels.find((m) => m.id.startsWith("gpt-6")) ??
       openAiModels.find((m) => m.id.startsWith("gpt-5")) ??
       openAiModels[0];
 
@@ -137,6 +140,38 @@ export class PiGameAgent {
       createCyberpunkGameTools(this.options.bridge).map((tool) => [tool.name, tool])
     );
     const text = utterance.toLowerCase();
+
+    const hasPulseIntent =
+      /黑墙脉冲|脉冲.*黑墙|blackwall\s*pulse|(?:释放|发动|开启|激活|触发|放个|来一发).*黑墙|黑墙.*(?:清场|秒杀|吞噬|抹除|爆发|扫清)/.test(
+        text
+      );
+    const matchedBlackwallGear: string[] = [];
+    if (/篇章|\bcanto\b|黑墙接入仓|黑墙义体/.test(text)) {
+      matchedBlackwallGear.push("篇章");
+    }
+    if (/厄瑞玻斯|\berebus\b|黑墙冲锋枪|黑墙武器|黑墙枪/.test(text)) {
+      matchedBlackwallGear.push("厄瑞玻斯");
+    }
+    if (/黑墙网关|黑墙芯片|blackwall\s*gateway|黑墙快速破解/.test(text) && !/网关脉冲/.test(text)) {
+      matchedBlackwallGear.push("黑墙网关");
+    }
+
+    if (matchedBlackwallGear.length > 0 && (!hasPulseIntent || /给我|来把|来一件|刷|背包|配一套|装备/.test(text))) {
+      const giveTool = tools.get("cp2077_give_item")!;
+      const facts: string[] = [];
+      for (const gear of matchedBlackwallGear) {
+        const res = await giveTool.invoke({ item: gear, quantity: 1 });
+        facts.push(res.worldFact);
+      }
+      return facts.join(" ");
+    }
+
+    if (hasPulseIntent || /黑墙|\bblackwall\b/.test(text)) {
+      const radiusMatch = text.match(/(\d{1,2})\s*(?:米|m\b)/);
+      const radiusMeters = radiusMatch ? Math.max(5, Math.min(50, Number(radiusMatch[1]))) : 20;
+      const res = await tools.get("cp2077_blackwall_pulse")!.invoke({ radiusMeters });
+      return res.worldFact;
+    }
 
     if (/清.*通缉|通缉.*清|消星|消.*通缉|抹.*通缉/.test(text)) {
       const res = await tools.get("cp2077_set_wanted_level")!.invoke({ stars: 0 });

@@ -1,8 +1,14 @@
 const TECHNICAL_LEAK_PATTERNS: readonly RegExp[] = [
   /```[\s\S]*?```/g,
-  /\b(?:Items|Vehicle|Attacks|BaseStatusEffect| Perks|TweakDB)\.[A-Za-z0-9_.-]+/g,
+  /\b(?:Items|Vehicle|Attacks|BaseStatusEffect|Perks|TweakDB)\.[A-Za-z0-9_.-]+/g,
   /\bcp2077_[a-z0-9_]+\b/gi,
-  /\b(?:Game\.AddToInventory|Game\.GetPlayer|Game\.GetQuestsSystem|Game\.GetTeleportationFacility|TweakDBID\.new)\b/g,
+  /\bcapri[.:][A-Za-z0-9_]+(?:\([^()\n]*\))?/g,
+  /\b__capri_tick\b/g,
+  /\bBLACKWALL_[A-Z_]+\b/g,
+  /\b(?:HauntedBlackwallForceKill|HauntedCyberdeck_Legendary|Preset_Borg4a_HauntedGun|BlackWallProgram|SystemCollapse|WeaponMalfunction|CyberwareMalfunction)\b/g,
+  /\b24h_weather_[a-z_]+\b/gi,
+  /\b(?:sq032_johnny_friend|capricorn_sync_stage|loadstring)\b/g,
+  /\b(?:Game\.[A-Za-z0-9_]+|GetTargetingSystem|GetStatusEffectSystem|GetDeviceSystem|GetStatPoolsSystem|GetTimeSystem|GetPreventionSystem|GetVehicleSystem|GetTransactionSystem|GetWeatherSystem|GetQuestsSystem|GetTeleportationFacility|AddToInventory|TweakDBID\.new)\b/g,
   /\b(?:MCP|JSON-RPC|TypeBox|OpenAI|GPT-Live|Pi Agent|Cyber Engine Tweaks|TweakDB|LuaJIT)\b/gi,
   /\{[\s]*"[A-Za-z0-9_]+"\s*:[\s\S]*\}/g
 ];

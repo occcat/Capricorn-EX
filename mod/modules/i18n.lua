@@ -18,6 +18,8 @@ local STRINGS = {
         opt_pickup_desc = "按住说话 (PTT) 可避免音箱外放串音；自由麦 (VAD) 由语音会话自动检测开口。",
         opt_chatter = "摩羯主动吐槽频率",
         opt_chatter_desc = "进入战斗、濒死或被 NCPD 通缉时，摩羯主动插嘴吐槽的积极程度。",
+        opt_lua_codemode = "启用语音 CET Lua Code Mode 沙箱",
+        opt_lua_codemode_desc = "允许摩羯在双层黑墙防火墙与 5 万步熔断配额保护下动态编排复合游戏内战术脚本。",
 
         opt_follow_sys_proxy = "一键跟随系统代理",
         opt_follow_sys_proxy_desc = "默认关闭（直连）。开启后后续所有 OpenAI API 请求自动读取并跟随操作系统代理（无需重启游戏）。",
@@ -34,8 +36,10 @@ local STRINGS = {
         opt_hud_opacity_desc = "调整 Relic 全息底板的深色半透明强度。",
         opt_swarm_eyes = "允许「多眼真身」故障闪现",
         opt_swarm_eyes_desc = "还原《边缘行者 2》第 4 集意识空间设定：高强度故障或濒死时短暂闪现多眼集群真身。",
+        opt_blackwall = "允许黑墙协议与侵蚀投影",
+        opt_blackwall_desc = "允许摩羯调用黑墙网关清除敌对目标并在 HUD 渲染第 9 态黑墙数据侵蚀特效。",
         opt_preview_anim = "循环预览摩羯全息动画",
-        opt_preview_anim_desc = "点击依次切换预览 8 种摩羯程序化动画状态（持续 4 秒）。",
+        opt_preview_anim_desc = "点击依次切换预览 9 种摩羯程序化动画状态（持续 4 秒）。",
         btn_preview = "切换预览",
 
         opt_voice = "OpenAI 实时语音音色",
@@ -61,6 +65,8 @@ local STRINGS = {
         opt_pickup_desc = "Push-to-Talk (PTT) prevents speaker echo; Open Mic (VAD) listens continuously.",
         opt_chatter = "Proactive Banter Frequency",
         opt_chatter_desc = "How often Capri comments proactively on combat, low HP, or NCPD wanted stars.",
+        opt_lua_codemode = "Enable Voice CET Lua Code Mode Sandbox",
+        opt_lua_codemode_desc = "Allow Capri to dynamically orchestrate composite in-game tactical scripts under dual Blackwall firewall and 50,000-step quota protection.",
 
         opt_follow_sys_proxy = "Follow System Proxy (One-Click)",
         opt_follow_sys_proxy_desc = "Off by default (Direct). When enabled, all subsequent OpenAI API calls dynamically use your OS system proxy.",
@@ -77,8 +83,10 @@ local STRINGS = {
         opt_hud_opacity_desc = "Opacity of the dark Relic HUD frame.",
         opt_swarm_eyes = "Allow 'Swarm Eyes' True-Form Glitch",
         opt_swarm_eyes_desc = "Edgerunners II Ep.4 Easter egg: flash Capri's multi-eyed gestalt form during heavy neural glitches.",
+        opt_blackwall = "Allow Blackwall Protocol & Erosion Projection",
+        opt_blackwall_desc = "Allow Capri to invoke the Blackwall Gateway against hostiles and render the 9th-state Blackwall data-erosion HUD effect.",
         opt_preview_anim = "Cycle Capri Animation Preview",
-        opt_preview_anim_desc = "Preview all 8 procedural holo-avatar animation states in game (4s each).",
+        opt_preview_anim_desc = "Preview all 9 procedural holo-avatar animation states in game (4s each).",
         btn_preview = "Cycle State",
 
         opt_voice = "OpenAI GPT-Live Voice",

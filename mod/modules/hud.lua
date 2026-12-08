@@ -37,6 +37,9 @@ local function resolveActiveState(settings, hostState, nowSec)
     if anim == "swarm_eyes" and not settings.allowSwarmEyes then
         anim = "teasing"
     end
+    if anim == "blackwall_breach" and not settings.allowBlackwall then
+        anim = "combat_high"
+    end
     return anim
 end
 
@@ -53,6 +56,68 @@ local function renderHoloAvatar(anim, scale, nowSec, audioLevel, glitchLevel)
     -- Relic scanlines
     local scanY = ((nowSec * 36) % (boxSize - 6))
     drawBlock("##capri_scan", startX, startY, 3, scanY, boxSize - 6, 2 * scale, 1.0, 0.18, 0.36, 0.24, 1)
+
+    if anim == "blackwall_breach" then
+        -- 9th State: Beyond the Blackwall data-erosion rift projection
+        -- 1. Obsidian deep backdrop
+        drawBlock("##bw_obsidian", startX, startY, 2 * scale, 2 * scale, boxSize - 4 * scale, boxSize - 4 * scale, 0.02, 0.01, 0.03, 0.97, 8 * scale)
+
+        -- 2. Multi-column vertically falling deep-crimson Blackwall data erosion streaks
+        local colCount = 7
+        local innerSpan = boxSize - 14 * scale
+        local colStep = innerSpan / colCount
+        local fallSpan = math.max(12, boxSize - 8 * scale)
+        for col = 1, colCount do
+            local speed = (48 + (col * 17) % 39) * scale
+            local jitterCol = math.sin(nowSec * 52.0 + col * 2.1) * 1.5 * scale
+            local colX = 7 * scale + (col - 1) * colStep + jitterCol
+            local streakH = (16 + (col * 7) % 20) * scale
+            local dropY = 4 * scale + ((nowSec * speed + col * 19.7) % math.max(8, fallSpan - streakH * 0.35))
+            local clampedH = math.max(3 * scale, math.min(streakH, boxSize - 4 * scale - dropY))
+            local flicker = 0.46 + 0.50 * math.abs(math.sin(nowSec * 39.0 + col * 1.73))
+            local cr = (col % 3 == 0) and 1.0 or 0.78
+            local cg = (col % 3 == 0) and 0.10 or 0.02
+            local cb = (col % 3 == 0) and 0.20 or 0.08
+            drawBlock("##bw_col_" .. col, startX, startY, colX, dropY, math.max(2, 3.5 * scale), clampedH, cr, cg, cb, flicker, 1)
+
+            local pktY = 4 * scale + ((nowSec * speed * 1.38 + col * 41.3) % math.max(8, fallSpan - 8 * scale))
+            if math.sin(nowSec * 61.0 + col * 2.9) > -0.25 then
+                drawBlock("##bw_pkt_" .. col, startX, startY, colX + 0.5 * scale, pktY, math.max(2, 2.5 * scale), 6 * scale, 1.0, 0.18, 0.26, flicker * 0.88, 1)
+            end
+        end
+
+        -- 3. Torn crimson / dark-cyan glitch afterimage borders
+        local tearX = math.sin(nowSec * 43.0) * 3.5 * scale
+        local cyanShift = math.cos(nowSec * 31.0) * 3.0 * scale
+        drawBlock("##bw_bdr_cyan_t", startX, startY, 3 * scale + cyanShift, 2 * scale, boxSize - 10 * scale, 2.5 * scale, 0.05, 0.56, 0.68, 0.72, 1)
+        drawBlock("##bw_bdr_cyan_b", startX, startY, 5 * scale - cyanShift, boxSize - 4.5 * scale, boxSize - 10 * scale, 2.5 * scale, 0.05, 0.56, 0.68, 0.68, 1)
+        drawBlock("##bw_bdr_red_t", startX, startY, 1 * scale + tearX, 1 * scale, boxSize - 4 * scale, 3 * scale, 1.0, 0.06, 0.16, 0.94, 1)
+        drawBlock("##bw_bdr_red_b", startX, startY, 2 * scale - tearX, boxSize - 4 * scale, boxSize - 4 * scale, 3 * scale, 0.95, 0.05, 0.14, 0.92, 1)
+        drawBlock("##bw_bdr_red_l", startX, startY, 1 * scale, 8 * scale + tearX * 0.5, 2.5 * scale, boxSize * 0.56, 1.0, 0.08, 0.18, 0.88, 1)
+        drawBlock("##bw_bdr_red_r", startX, startY, boxSize - 3.5 * scale, boxSize * 0.30 - tearX * 0.5, 2.5 * scale, boxSize * 0.58, 1.0, 0.08, 0.18, 0.88, 1)
+
+        -- 4. Dark rift silhouette & high-intensity crimson rift dual eyes
+        local riftW = 54 * scale
+        local riftH = 50 * scale
+        drawBlock("##bw_core", startX, startY, cx - riftW * 0.5 + tearX * 0.35, cy - riftH * 0.5, riftW, riftH, 0.07, 0.01, 0.03, 0.92, 18 * scale)
+        drawBlock("##bw_tear_bar", startX, startY, cx - 32 * scale - cyanShift, cy - 1 * scale, 64 * scale, 2.5 * scale, 0.07, 0.68, 0.78, 0.38, 1)
+
+        local eyePulse = 0.88 + 0.18 * math.sin(nowSec * 29.0)
+        local bwEyeW = 12 * scale
+        local bwEyeH = 5.5 * scale * eyePulse
+        local bwEyeY = cy - 4 * scale + math.sin(nowSec * 47.0) * 1.0 * scale
+        local eyeShift = tearX * 0.3
+
+        drawBlock("##bw_eye_glow_l", startX, startY, cx - 18 * scale + eyeShift, bwEyeY - 1.5 * scale, bwEyeW + 4 * scale, bwEyeH + 3 * scale, 0.92, 0.03, 0.12, 0.46, 3 * scale)
+        drawBlock("##bw_eye_glow_r", startX, startY, cx + 4 * scale + eyeShift, bwEyeY - 1.5 * scale, bwEyeW + 4 * scale, bwEyeH + 3 * scale, 0.92, 0.03, 0.12, 0.46, 3 * scale)
+        drawBlock("##bw_eye_l", startX, startY, cx - 16 * scale + eyeShift, bwEyeY, bwEyeW, bwEyeH, 1.0, 0.08, 0.18, 1.0, 2 * scale)
+        drawBlock("##bw_eye_r", startX, startY, cx + 6 * scale + eyeShift, bwEyeY, bwEyeW, bwEyeH, 1.0, 0.08, 0.18, 1.0, 2 * scale)
+        drawBlock("##bw_slit_l", startX, startY, cx - 11.5 * scale + eyeShift, bwEyeY - 1.5 * scale, 3 * scale, bwEyeH + 3 * scale, 1.0, 0.74, 0.78, 0.98, 1 * scale)
+        drawBlock("##bw_slit_r", startX, startY, cx + 10.5 * scale + eyeShift, bwEyeY - 1.5 * scale, 3 * scale, bwEyeH + 3 * scale, 1.0, 0.74, 0.78, 0.98, 1 * scale)
+
+        ImGui.SetCursorPos(startX + boxSize + 10 * scale, startY)
+        return
+    end
 
     if anim == "swarm_eyes" then
         -- Edgerunners II Ep.4 True Form: Oversized dark gestalt silhouette covered in dozens of blinking eyes

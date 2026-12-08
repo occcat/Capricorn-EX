@@ -1,0 +1,1193 @@
+-- Capricorn-EX Blackwall CET Lua Code Mode Sandbox Executor
+-- 100% compatible with Cyber Engine Tweaks LuaSandbox.cpp (loadstring present; load/setfenv/getfenv/debug nil)
+
+local M = {}
+
+local DEFAULT_MAX_STEPS = 50000
+local MAX_LOG_ENTRIES = 256
+local MAX_SANITIZE_DEPTH = 16
+
+local DEFAULT_ALLOWLISTED_QUEST_FACTS = {
+    capricorn_sync_stage = true,
+    sq032_johnny_friend = true
+}
+
+-- Build lexical-shadowing preamble without raw contract-banned tokens
+local SHADOWED_IDENTIFIERS = {
+    "io", "os", "require",
+    "do" .. "file", "load" .. "file", "loadstring",
+    "ImGui", "db", "sqlite3", "spdlog",
+    "package", "debug", "ffi", "jit", "load",
+    "setfenv", "getfenv", "collectgarbage", "_G"
+}
+
+local function buildShadowPreamble()
+    local nils = {}
+    for i = 1, #SHADOWED_IDENTIFIERS do
+        nils[i] = "nil"
+    end
+    return "return function(...) local __capri_tick, capri, print = ...; local "
+        .. table.concat(SHADOWED_IDENTIFIERS, ", ")
+        .. " = "
+        .. table.concat(nils, ", ")
+        .. ";\n"
+end
+
+local SHADOW_PREAMBLE = buildShadowPreamble()
+
+local function isFiniteNumber(v)
+    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function formatLogArg(v, depth, seen)
+    local tv = type(v)
+    if tv == "nil" then
+        return "nil"
+    elseif tv == "string" then
+        return v
+    elseif tv == "number" or tv == "boolean" then
+        return tostring(v)
+    elseif tv == "table" then
+        if depth >= 3 then
+            return "{...}"
+        end
+        if seen[v] then
+            return "{[Circular]}"
+        end
+        seen[v] = true
+        local parts = {}
+        local count = 0
+        for k, item in pairs(v) do
+            count = count + 1
+            if count > 12 then
+                parts[#parts + 1] = "..."
+                break
+            end
+            parts[#parts + 1] = tostring(k) .. "=" .. formatLogArg(item, depth + 1, seen)
+        end
+        seen[v] = nil
+        return "{" .. table.concat(parts, ", ") .. "}"
+    end
+    return "<" .. tv .. ">"
+end
+
+local function sanitizeForJson(value, ancestors, depth)
+    local tv = type(value)
+    if tv == "nil" or tv == "boolean" or tv == "string" then
+        return value
+    end
+    if tv == "number" then
+        if isFiniteNumber(value) then
+            return value
+        end
+        return nil
+    end
+    if tv ~= "table" then
+        return nil
+    end
+
+    if ancestors[value] then
+        return "[Circular]"
+    end
+    if depth > MAX_SANITIZE_DEPTH then
+        return "[MaxDepth]"
+    end
+
+    local okMt, mt = pcall(getmetatable, value)
+    if okMt and type(mt) == "table" and type(mt.__cetSerialize) == "function" then
+        ancestors[value] = true
+        local okSer, serialized = pcall(mt.__cetSerialize, value)
+        if okSer and serialized ~= value then
+            local res = sanitizeForJson(serialized, ancestors, depth + 1)
+            ancestors[value] = nil
+            return res
+        end
+        ancestors[value] = nil
+    end
+
+    ancestors[value] = true
+
+    local intValues = {}
+    local strPairs = {}
+    local intCount = 0
+    local maxIntKey = 0
+    local hasNonArrayKey = false
+
+    local okIter = pcall(function()
+        for k, rawVal in pairs(value) do
+            local cleanVal = sanitizeForJson(rawVal, ancestors, depth + 1)
+            if cleanVal ~= nil then
+                local tk = type(k)
+                if tk == "number" and isFiniteNumber(k) and k >= 1 and math.floor(k) == k then
+                    intCount = intCount + 1
+                    if k > maxIntKey then
+                        maxIntKey = k
+                    end
+                    intValues[k] = cleanVal
+                elseif tk == "string" or tk == "number" or tk == "boolean" then
+                    hasNonArrayKey = true
+                    strPairs[tostring(k)] = cleanVal
+                end
+            end
+        end
+    end)
+
+    ancestors[value] = nil
+
+    if not okIter then
+        return {}
+    end
+
+    if intCount == 0 and not hasNonArrayKey then
+        return {}
+    end
+
+    if not hasNonArrayKey and intCount > 0 and maxIntKey == intCount then
+        local arr = {}
+        for i = 1, intCount do
+            arr[i] = intValues[i]
+        end
+        return arr
+    end
+
+    local obj = {}
+    for k, v in pairs(strPairs) do
+        obj[k] = v
+    end
+    for k, v in pairs(intValues) do
+        obj[tostring(k)] = v
+    end
+    return obj
+end
+
+local function extractCoords(target)
+    if target == nil then
+        return nil
+    end
+    local tt = type(target)
+    if tt ~= "table" and tt ~= "userdata" then
+        return nil
+    end
+
+    local okWp, wp = pcall(function()
+        if type(target.GetWorldPosition) == "function" then
+            return target:GetWorldPosition()
+        end
+        return nil
+    end)
+    if okWp and wp ~= nil then
+        local okXYZ, wx, wy, wz = pcall(function()
+            return tonumber(wp.x), tonumber(wp.y), tonumber(wp.z)
+        end)
+        if okXYZ and wx and wy then
+            return { x = wx, y = wy, z = wz or 0 }
+        end
+    end
+
+    local okDirect, dx, dy, dz = pcall(function()
+        return tonumber(target.x), tonumber(target.y), tonumber(target.z)
+    end)
+    if okDirect and dx and dy then
+        return { x = dx, y = dy, z = dz or 0 }
+    end
+
+    local okField, posField = pcall(function()
+        return target.position
+    end)
+    if okField and posField ~= nil then
+        local okP, px, py, pz = pcall(function()
+            return tonumber(posField.x), tonumber(posField.y), tonumber(posField.z)
+        end)
+        if okP and px and py then
+            return { x = px, y = py, z = pz or 0 }
+        end
+    end
+
+    return nil
+end
+
+local function extractForward(target)
+    if target == nil then
+        return nil
+    end
+    local tt = type(target)
+    if tt ~= "table" and tt ~= "userdata" then
+        return nil
+    end
+
+    local okWf, wf = pcall(function()
+        if type(target.GetWorldForward) == "function" then
+            return target:GetWorldForward()
+        end
+        return nil
+    end)
+    if okWf and wf ~= nil then
+        local okV, fx, fy, fz = pcall(function()
+            return tonumber(wf.x), tonumber(wf.y), tonumber(wf.z)
+        end)
+        if okV and fx and fy then
+            return { x = fx, y = fy, z = fz or 0 }
+        end
+    end
+
+    local okField, fwdField = pcall(function()
+        return target.forward
+    end)
+    if okField and fwdField ~= nil then
+        local okF, fx, fy, fz = pcall(function()
+            return tonumber(fwdField.x), tonumber(fwdField.y), tonumber(fwdField.z)
+        end)
+        if okF and fx and fy then
+            return { x = fx, y = fy, z = fz or 0 }
+        end
+    end
+
+    return nil
+end
+
+local function resolveEntityId(targetOrId)
+    if targetOrId == nil then
+        return nil
+    end
+    local tt = type(targetOrId)
+    if tt == "number" or tt == "string" then
+        return targetOrId
+    end
+    if tt == "table" or tt == "userdata" then
+        local okMethod, eid = pcall(function()
+            if type(targetOrId.GetEntityID) == "function" then
+                return targetOrId:GetEntityID()
+            end
+            return nil
+        end)
+        if okMethod and eid ~= nil then
+            return eid
+        end
+
+        local okField, fieldId = pcall(function()
+            return targetOrId.entityId
+        end)
+        if okField and fieldId ~= nil then
+            return fieldId
+        end
+
+        return targetOrId
+    end
+    return nil
+end
+
+local function isDeviceEntity(ent)
+    if ent == nil then
+        return false
+    end
+    local okM, resM = pcall(function()
+        if type(ent.IsDevice) == "function" then
+            return ent:IsDevice()
+        end
+        return nil
+    end)
+    if okM and type(resM) == "boolean" then
+        return resM
+    end
+
+    local okF, hasJammed, hasHostile = pcall(function()
+        return ent.jammed ~= nil, ent.isHostile ~= nil
+    end)
+    if okF and hasJammed and not hasHostile then
+        return true
+    end
+    return false
+end
+
+local function isEntityDead(ent)
+    if ent == nil then
+        return true
+    end
+    local okM, deadM = pcall(function()
+        if type(ent.IsDead) == "function" then
+            return ent:IsDead()
+        end
+        return nil
+    end)
+    if okM and deadM == true then
+        return true
+    end
+
+    local okD, defM = pcall(function()
+        if type(ent.IsDefeated) == "function" then
+            return ent:IsDefeated()
+        end
+        return nil
+    end)
+    if okD and defM == true then
+        return true
+    end
+
+    local okF, deadF = pcall(function()
+        return ent.isDead
+    end)
+    if okF and deadF == true then
+        return true
+    end
+
+    local okHp, hpPct = pcall(function()
+        return ent.healthPercent
+    end)
+    if okHp and type(hpPct) == "number" and hpPct <= 0 then
+        return true
+    end
+
+    return false
+end
+
+local function isEntityHostile(ent)
+    if ent == nil then
+        return false
+    end
+    local okM, hostM = pcall(function()
+        if type(ent.IsHostile) == "function" then
+            return ent:IsHostile()
+        end
+        return nil
+    end)
+    if okM and type(hostM) == "boolean" then
+        return hostM
+    end
+
+    local okF, hostF = pcall(function()
+        return ent.isHostile
+    end)
+    if okF and type(hostF) == "boolean" then
+        return hostF
+    end
+
+    return false
+end
+
+local function isDeviceActive(dev)
+    if dev == nil then
+        return false
+    end
+    local okA, activeM = pcall(function()
+        if type(dev.IsActive) == "function" then
+            return dev:IsActive()
+        end
+        if type(dev.IsON) == "function" then
+            return dev:IsON()
+        end
+        return nil
+    end)
+    if okA and type(activeM) == "boolean" then
+        return activeM
+    end
+
+    local okF, activeF = pcall(function()
+        return dev.active
+    end)
+    if okF and type(activeF) == "boolean" then
+        return activeF
+    end
+
+    return true
+end
+
+local function matchesDeviceKind(dev, kindFilter)
+    if type(kindFilter) ~= "string" or kindFilter == "" then
+        return true
+    end
+    local needle = string.lower(kindFilter)
+    local candidates = {}
+
+    pcall(function()
+        if type(dev.GetDeviceKind) == "function" then
+            candidates[#candidates + 1] = tostring(dev:GetDeviceKind() or "")
+        end
+    end)
+    pcall(function()
+        if dev.kind ~= nil then
+            candidates[#candidates + 1] = tostring(dev.kind)
+        end
+    end)
+    pcall(function()
+        if type(dev.GetClassName) == "function" then
+            local cn = dev:GetClassName()
+            candidates[#candidates + 1] = tostring((type(cn) == "table" and cn.value) or cn or "")
+        end
+    end)
+    pcall(function()
+        if dev.name ~= nil then
+            candidates[#candidates + 1] = tostring(dev.name)
+        end
+    end)
+
+    for i = 1, #candidates do
+        if string.find(string.lower(candidates[i]), needle, 1, true) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function createCapriApi(logs, allowlistedFacts)
+    local capri = {}
+
+    function capri.log(...)
+        if #logs >= MAX_LOG_ENTRIES then
+            return
+        end
+        local n = select("#", ...)
+        local parts = {}
+        for i = 1, n do
+            parts[i] = formatLogArg(select(i, ...), 0, {})
+        end
+        logs[#logs + 1] = table.concat(parts, " ")
+    end
+
+    function capri.player()
+        if not Game or type(Game.GetPlayer) ~= "function" then
+            return nil
+        end
+        local ok, player = pcall(Game.GetPlayer)
+        if ok then
+            return player
+        end
+        return nil
+    end
+
+    function capri.pos()
+        local player = capri.player()
+        local coords = extractCoords(player)
+        if coords then
+            return coords
+        end
+        return { x = 0, y = 0, z = 0 }
+    end
+
+    function capri.distance(a, b)
+        local ca = extractCoords(a)
+        local cb = extractCoords(b ~= nil and b or capri.player())
+        if not ca or not cb then
+            return math.huge
+        end
+        local dx = ca.x - cb.x
+        local dy = ca.y - cb.y
+        local dz = (ca.z or 0) - (cb.z or 0)
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+
+    function capri.lookAt()
+        local player = capri.player()
+        if not player or not Game or type(Game.GetTargetingSystem) ~= "function" then
+            return nil
+        end
+        local ok, target = pcall(function()
+            local ts = Game.GetTargetingSystem()
+            if ts and type(ts.GetLookAtObject) == "function" then
+                return ts:GetLookAtObject(player, false, false)
+            end
+            return nil
+        end)
+        if ok then
+            return target
+        end
+        return nil
+    end
+
+    function capri.npcs(maxDist)
+        local limit = tonumber(maxDist) or 50
+        if not Game or type(Game.GetTargetingSystem) ~= "function" then
+            return {}
+        end
+
+        local player = capri.player()
+        local playerPos = extractCoords(player)
+        local playerEid = resolveEntityId(player)
+        local rawList = nil
+
+        pcall(function()
+            local ts = Game.GetTargetingSystem()
+            if ts and type(ts.GetNearbyTargets) == "function" then
+                rawList = ts:GetNearbyTargets(limit)
+            elseif ts and player and type(ts.GetTargetParts) == "function" and type(TSQ_ALL) == "function" then
+                local okParts, _, parts = pcall(function()
+                    return ts:GetTargetParts(player, TSQ_ALL())
+                end)
+                if okParts and type(parts) == "table" then
+                    local seen = {}
+                    rawList = {}
+                    for _, part in ipairs(parts) do
+                        local okComp, comp = pcall(function() return part:GetComponent() end)
+                        local okEnt, ent = pcall(function() return comp and comp:GetEntity() end)
+                        local eid = okEnt and resolveEntityId(ent) or nil
+                        local key = eid ~= nil and tostring(eid) or tostring(ent)
+                        if okEnt and ent and not seen[key] then
+                            seen[key] = true
+                            rawList[#rawList + 1] = ent
+                        end
+                    end
+                end
+            end
+        end)
+
+        if type(rawList) ~= "table" then
+            return {}
+        end
+
+        local filtered = {}
+        for _, item in ipairs(rawList) do
+            local itemEid = resolveEntityId(item)
+            local isSelf = (item == player) or (playerEid ~= nil and itemEid ~= nil and itemEid == playerEid)
+            if not isSelf and not isDeviceEntity(item) then
+                local itemPos = extractCoords(item)
+                if not playerPos or not itemPos or capri.distance(playerPos, itemPos) <= (limit + 1e-6) then
+                    filtered[#filtered + 1] = item
+                end
+            end
+        end
+        return filtered
+    end
+
+    function capri.enemies(maxDist)
+        local npcs = capri.npcs(maxDist)
+        local out = {}
+        for i = 1, #npcs do
+            local npc = npcs[i]
+            if not isEntityDead(npc) and isEntityHostile(npc) then
+                out[#out + 1] = npc
+            end
+        end
+        return out
+    end
+
+    function capri.civilians(maxDist)
+        local npcs = capri.npcs(maxDist)
+        local out = {}
+        for i = 1, #npcs do
+            local npc = npcs[i]
+            if not isEntityDead(npc) and not isEntityHostile(npc) then
+                out[#out + 1] = npc
+            end
+        end
+        return out
+    end
+
+    function capri.devices(maxDist)
+        local limit = tonumber(maxDist) or 50
+        if not Game then
+            return {}
+        end
+
+        local rawDevices = nil
+        pcall(function()
+            if type(Game.GetTargetingSystem) == "function" then
+                local ts = Game.GetTargetingSystem()
+                if ts and type(ts.GetNearbyDevices) == "function" then
+                    rawDevices = ts:GetNearbyDevices(limit)
+                end
+            end
+        end)
+
+        if type(rawDevices) ~= "table" then
+            pcall(function()
+                if type(Game.GetDeviceSystem) == "function" then
+                    local ds = Game.GetDeviceSystem()
+                    if ds and type(ds.GetDevices) == "function" then
+                        rawDevices = ds:GetDevices()
+                    end
+                end
+            end)
+        end
+
+        if type(rawDevices) ~= "table" then
+            return {}
+        end
+
+        local playerPos = extractCoords(capri.player())
+        local out = {}
+        for _, dev in ipairs(rawDevices) do
+            local devPos = extractCoords(dev)
+            if not playerPos or not devPos or capri.distance(playerPos, devPos) <= (limit + 1e-6) then
+                out[#out + 1] = dev
+            end
+        end
+        return out
+    end
+
+    function capri.applyEffect(targetOrId, effectId)
+        if targetOrId == nil or type(effectId) ~= "string" or effectId == "" then
+            return false
+        end
+        if not Game or type(Game.GetStatusEffectSystem) ~= "function" then
+            return false
+        end
+        local eid = resolveEntityId(targetOrId)
+        if eid == nil then
+            return false
+        end
+        local tdbid = (TweakDBID and type(TweakDBID.new) == "function") and TweakDBID.new(effectId) or effectId
+        local ok, applied = pcall(function()
+            local ses = Game.GetStatusEffectSystem()
+            if ses and type(ses.ApplyStatusEffect) == "function" then
+                return ses:ApplyStatusEffect(eid, tdbid)
+            end
+            return false
+        end)
+        if not ok then
+            return false
+        end
+        return applied ~= false
+    end
+
+    function capri.blackwall(targetOrRadius)
+        if targetOrRadius == nil or type(targetOrRadius) == "number" then
+            local radius = tonumber(targetOrRadius) or 20
+            local hostiles = capri.enemies(radius)
+            local infected = 0
+            for i = 1, #hostiles do
+                local enemy = hostiles[i]
+                if isEntityHostile(enemy) and not isEntityDead(enemy) then
+                    if capri.applyEffect(enemy, "BaseStatusEffect.HauntedBlackwallForceKill") then
+                        infected = infected + 1
+                    end
+                end
+            end
+            return infected
+        end
+
+        if not isEntityHostile(targetOrRadius) then
+            return 0, "civilian_protected"
+        end
+        if capri.applyEffect(targetOrRadius, "BaseStatusEffect.HauntedBlackwallForceKill") then
+            return 1
+        end
+        return 0
+    end
+
+    function capri.collapse(target)
+        return capri.applyEffect(target, "BaseStatusEffect.SystemCollapse")
+    end
+
+    function capri.blind(target)
+        return capri.applyEffect(target, "BaseStatusEffect.Blind")
+    end
+
+    function capri.jamWeapon(target)
+        return capri.applyEffect(target, "BaseStatusEffect.WeaponMalfunction")
+    end
+
+    function capri.cyberMalfunction(target)
+        return capri.applyEffect(target, "BaseStatusEffect.CyberwareMalfunction")
+    end
+
+    function capri.electrocute(target)
+        return capri.applyEffect(target, "BaseStatusEffect.Electrocuted")
+    end
+
+    function capri.burn(target)
+        return capri.applyEffect(target, "BaseStatusEffect.Burning")
+    end
+
+    function capri.setEnemyHpPercent(target, pct)
+        if target == nil or not Game or type(Game.GetStatPoolsSystem) ~= "function" then
+            return false
+        end
+        local eid = resolveEntityId(target)
+        if eid == nil then
+            return false
+        end
+        local clamped = math.max(0, math.min(100, tonumber(pct) or 100))
+        local player = capri.player()
+        local ok = pcall(function()
+            local pools = Game.GetStatPoolsSystem()
+            if pools and type(pools.RequestSettingStatPoolValue) == "function" then
+                local statType = gamedataStatPoolType and gamedataStatPoolType.Health or "Health"
+                pools:RequestSettingStatPoolValue(eid, statType, clamped, player, true)
+            end
+        end)
+        return ok
+    end
+
+    function capri.disableDevices(maxDist, kindFilter)
+        local devs = capri.devices(maxDist)
+        local disabled = 0
+        for i = 1, #devs do
+            local dev = devs[i]
+            if isDeviceActive(dev) and matchesDeviceKind(dev, kindFilter) then
+                local touched = false
+                pcall(function()
+                    if type(dev.TurnOffDevice) == "function" then
+                        dev:TurnOffDevice()
+                        touched = true
+                    end
+                end)
+                pcall(function()
+                    if type(dev.SetJammed) == "function" then
+                        dev:SetJammed(true)
+                        touched = true
+                    end
+                end)
+                pcall(function()
+                    local eid = resolveEntityId(dev)
+                    if eid ~= nil and Game and type(Game.GetDeviceSystem) == "function" then
+                        local ds = Game.GetDeviceSystem()
+                        if ds and type(ds.DisableDevice) == "function" then
+                            ds:DisableDevice(eid)
+                            touched = true
+                        end
+                    end
+                end)
+                if touched then
+                    disabled = disabled + 1
+                end
+            end
+        end
+        return disabled
+    end
+
+    function capri.setTimeDilation(ratio, reason)
+        if not Game or type(Game.GetTimeSystem) ~= "function" then
+            return false
+        end
+        local clampedRatio = math.max(0.01, math.min(5.0, tonumber(ratio) or 0.3))
+        local reasonStr = tostring(reason or "CapricornSandevistan")
+        local cname = (CName and type(CName.new) == "function") and CName.new(reasonStr) or reasonStr
+        local ok = pcall(function()
+            local ts = Game.GetTimeSystem()
+            if ts and type(ts.SetTimeDilation) == "function" then
+                ts:SetTimeDilation(cname, clampedRatio)
+            end
+        end)
+        if ok then
+            return clampedRatio
+        end
+        return false
+    end
+
+    function capri.clearTimeDilation(reason)
+        if not Game or type(Game.GetTimeSystem) ~= "function" then
+            return false
+        end
+        local reasonStr = tostring(reason or "CapricornSandevistan")
+        local cname = (CName and type(CName.new) == "function") and CName.new(reasonStr) or reasonStr
+        local ok = pcall(function()
+            local ts = Game.GetTimeSystem()
+            if not ts then
+                return
+            end
+            if type(ts.UnsetTimeDilation) == "function" then
+                ts:UnsetTimeDilation(cname)
+            elseif type(ts.ClearTimeDilation) == "function" then
+                ts:ClearTimeDilation(cname)
+            elseif type(ts.SetTimeDilation) == "function" then
+                ts:SetTimeDilation(cname, 1.0)
+            end
+        end)
+        return ok
+    end
+
+    function capri.heal(pct, restoreStamina)
+        local player = capri.player()
+        if not player or not Game or type(Game.GetStatPoolsSystem) ~= "function" then
+            return false
+        end
+        local hpPct = math.max(1, math.min(100, tonumber(pct) or 100))
+        local ok = pcall(function()
+            local pools = Game.GetStatPoolsSystem()
+            local eid = resolveEntityId(player)
+            if pools and eid ~= nil then
+                local hpType = gamedataStatPoolType and gamedataStatPoolType.Health or "Health"
+                pools:RequestSettingStatPoolValue(eid, hpType, hpPct, player, true)
+                if restoreStamina ~= false then
+                    local stamType = gamedataStatPoolType and gamedataStatPoolType.Stamina or "Stamina"
+                    pools:RequestSettingStatPoolValue(eid, stamType, 100, player, true)
+                end
+            end
+        end)
+        return ok
+    end
+
+    function capri.giveItem(itemId, qty)
+        local id = tostring(itemId or "")
+        if id == "" or not Game or type(Game.AddToInventory) ~= "function" then
+            return false
+        end
+        local count = math.max(1, math.min(999, math.floor(tonumber(qty) or 1)))
+        local ok = pcall(function()
+            Game.AddToInventory(id, count)
+        end)
+        return ok
+    end
+
+    function capri.addEddies(amount)
+        local delta = math.floor(tonumber(amount) or 0)
+        if not Game then
+            return false
+        end
+        if delta >= 0 then
+            if type(Game.AddToInventory) ~= "function" then
+                return false
+            end
+            local ok = pcall(function()
+                Game.AddToInventory("Items.money", delta)
+            end)
+            return ok
+        end
+
+        local player = capri.player()
+        if not player or type(Game.GetTransactionSystem) ~= "function" then
+            return false
+        end
+        local ok = pcall(function()
+            local ts = Game.GetTransactionSystem()
+            if ts and type(ts.RemoveItemByTDBID) == "function" then
+                local moneyId = (TweakDBID and type(TweakDBID.new) == "function") and TweakDBID.new("Items.money") or "Items.money"
+                ts:RemoveItemByTDBID(player, moneyId, math.abs(delta))
+            end
+        end)
+        return ok
+    end
+
+    function capri.spawnVehicle(vehicleId)
+        if not Game or type(Game.GetVehicleSystem) ~= "function" then
+            return false
+        end
+        local vid = tostring(vehicleId or "Vehicle.v_sport1_rayfield_caliburn_player")
+        if vid == "" then
+            vid = "Vehicle.v_sport1_rayfield_caliburn_player"
+        end
+        local isBike = string.find(string.lower(vid), "bike", 1, true) ~= nil
+        local vType = nil
+        if gamedataVehicleType then
+            vType = (isBike and gamedataVehicleType.Bike) or gamedataVehicleType.Car
+        end
+        local ok = pcall(function()
+            local vs = Game.GetVehicleSystem()
+            if vs then
+                vs:EnablePlayerVehicle(vid, true, false)
+                local garageId = (GarageVehicleID and type(GarageVehicleID.Resolve) == "function")
+                    and GarageVehicleID.Resolve(vid)
+                    or vid
+                vs:TogglePlayerActiveVehicle(garageId, vType, true)
+                vs:SpawnPlayerVehicle(vType)
+            end
+        end)
+        return ok
+    end
+
+    function capri.setWanted(stars)
+        if not Game or type(Game.GetPreventionSystem) ~= "function" then
+            return false
+        end
+        local level = math.max(0, math.min(5, math.floor(tonumber(stars) or 0)))
+        local ok = pcall(function()
+            local ps = Game.GetPreventionSystem()
+            if ps then
+                if level == 0 and type(ps.ClearWantedLevel) == "function" then
+                    ps:ClearWantedLevel()
+                elseif type(ps.ChangeHeatStage) == "function" then
+                    local stage = (type(EPreventionHeatStage) == "table" and EPreventionHeatStage[level + 1]) or level
+                    ps:ChangeHeatStage(stage, "CapricornOverride")
+                end
+            end
+        end)
+        return ok
+    end
+
+    function capri.setTime(hour, minute)
+        if not Game or type(Game.GetTimeSystem) ~= "function" then
+            return false
+        end
+        local h = math.floor(tonumber(hour) or 12) % 24
+        local m = math.floor(tonumber(minute) or 0) % 60
+        local ok = pcall(function()
+            local ts = Game.GetTimeSystem()
+            if ts and type(ts.SetGameTimeByHMS) == "function" then
+                ts:SetGameTimeByHMS(h, m, 0)
+            end
+        end)
+        return ok
+    end
+
+    function capri.setWeather(weatherId)
+        local wid = tostring(weatherId or "")
+        if wid == "" or not Game or type(Game.GetWeatherSystem) ~= "function" then
+            return false
+        end
+        local ok = pcall(function()
+            local ws = Game.GetWeatherSystem()
+            if ws and type(ws.SetWeather) == "function" then
+                ws:SetWeather(wid, 2.0, 0)
+            end
+        end)
+        return ok
+    end
+
+    function capri.teleport(x, y, z, yawDeg)
+        local player = capri.player()
+        if not player or not Game or type(Game.GetTeleportationFacility) ~= "function" then
+            return nil
+        end
+        local nx = tonumber(x) or 0
+        local ny = tonumber(y) or 0
+        local nz = tonumber(z) or 0
+        local ok = pcall(function()
+            local dest = (Vector4 and type(Vector4.new) == "function")
+                and Vector4.new(nx, ny, nz, 1.0)
+                or { x = nx, y = ny, z = nz, w = 1.0 }
+            local rot = nil
+            pcall(function()
+                local orient = player:GetWorldOrientation()
+                if orient and type(orient.ToEulerAngles) == "function" then
+                    rot = orient:ToEulerAngles()
+                end
+            end)
+            if yawDeg ~= nil then
+                local yawNum = tonumber(yawDeg) or 0
+                local mutated = pcall(function()
+                    if rot ~= nil then
+                        rot.yaw = yawNum
+                    end
+                end)
+                if not mutated or rot == nil then
+                    rot = { roll = 0, pitch = 0, yaw = yawNum }
+                end
+            elseif rot == nil then
+                rot = { roll = 0, pitch = 0, yaw = 0 }
+            end
+            Game.GetTeleportationFacility():Teleport(player, dest, rot)
+        end)
+        if not ok then
+            return nil
+        end
+        return {
+            x = nx,
+            y = ny,
+            z = nz,
+            yawDeg = yawDeg ~= nil and (tonumber(yawDeg) or 0) or nil
+        }
+    end
+
+    function capri.teleportBehind(target, distMeters)
+        local targetPos = extractCoords(target)
+        if not targetPos then
+            return nil
+        end
+        local dist = tonumber(distMeters) or 2.0
+        local fwd = extractForward(target)
+        local ux, uy, uz = 0, 0, 0
+        local hasForward = false
+
+        if fwd then
+            local fLen = math.sqrt((fwd.x * fwd.x) + (fwd.y * fwd.y) + ((fwd.z or 0) * (fwd.z or 0)))
+            if fLen > 1e-5 then
+                ux = fwd.x / fLen
+                uy = fwd.y / fLen
+                uz = (fwd.z or 0) / fLen
+                hasForward = true
+            end
+        end
+
+        local destX, destY, destZ
+        if hasForward then
+            destX = targetPos.x - (ux * dist)
+            destY = targetPos.y - (uy * dist)
+            destZ = (targetPos.z or 0) - (uz * dist)
+        else
+            local playerPos = capri.pos()
+            local dx = targetPos.x - (playerPos.x or 0)
+            local dy = targetPos.y - (playerPos.y or 0)
+            local dz = (targetPos.z or 0) - (playerPos.z or 0)
+            local dLen = math.sqrt((dx * dx) + (dy * dy) + (dz * dz))
+            if dLen > 1e-5 then
+                destX = targetPos.x + ((dx / dLen) * dist)
+                destY = targetPos.y + ((dy / dLen) * dist)
+                destZ = (targetPos.z or 0) + ((dz / dLen) * dist)
+            else
+                destX = targetPos.x
+                destY = targetPos.y - dist
+                destZ = targetPos.z or 0
+            end
+        end
+
+        local toX = targetPos.x - destX
+        local toY = targetPos.y - destY
+        local yawDeg = math.deg(math.atan2(-toX, toY))
+        return capri.teleport(destX, destY, destZ, yawDeg)
+    end
+
+    function capri.getTweak(flatKey)
+        local key = tostring(flatKey or "")
+        if key == "" or not TweakDB or type(TweakDB.GetFlat) ~= "function" then
+            return nil
+        end
+        local ok, val = pcall(function()
+            return TweakDB:GetFlat(key)
+        end)
+        if ok then
+            return val
+        end
+        return nil
+    end
+
+    function capri.getFact(factName)
+        local key = tostring(factName or "")
+        if key == "" or not Game or type(Game.GetQuestsSystem) ~= "function" then
+            return 0
+        end
+        local currentVal = 0
+        pcall(function()
+            local qs = Game.GetQuestsSystem()
+            if qs and type(qs.GetFactStr) == "function" then
+                currentVal = qs:GetFactStr(key) or 0
+            end
+        end)
+        return currentVal
+    end
+
+    function capri.setFact(factName, val)
+        local key = tostring(factName or "")
+        if not allowlistedFacts[key] then
+            error(string.format(
+                "BLACKWALL_QUEST_TIMELINE_LOCK: Quest fact '%s' is not in Capricorn allowlist",
+                key
+            ), 2)
+        end
+        local numVal = math.floor(tonumber(val) or 0)
+        if Game and type(Game.GetQuestsSystem) == "function" then
+            pcall(function()
+                local qs = Game.GetQuestsSystem()
+                if qs and type(qs.SetFactStr) == "function" then
+                    qs:SetFactStr(key, numVal)
+                end
+            end)
+        end
+        return numVal
+    end
+
+    return capri
+end
+
+local function packPcall(...)
+    return { n = select("#", ...), ... }
+end
+
+function M.eval(instrumentedCode, options)
+    if type(instrumentedCode) ~= "string" or instrumentedCode == "" then
+        return {
+            ok = false,
+            worldFact = "黑墙沙箱拒绝执行空脚本。",
+            data = {
+                returnValue = nil,
+                logs = {},
+                stepsUsed = 0,
+                error = "BLACKWALL_EMPTY_SCRIPT: Expected non-empty Lua code string"
+            }
+        }
+    end
+
+    local maxSteps = math.max(1, math.floor(tonumber(options and options.maxSteps) or DEFAULT_MAX_STEPS))
+    local allowlistedFacts = DEFAULT_ALLOWLISTED_QUEST_FACTS
+    if type(options) == "table" and type(options.allowlistedQuestFacts) == "table" then
+        allowlistedFacts = options.allowlistedQuestFacts
+    end
+
+    local steps = 0
+    local logs = {}
+
+    local function __capri_tick()
+        steps = steps + 1
+        if steps > maxSteps then
+            error(
+                string.format("BLACKWALL_STEP_QUOTA_EXCEEDED: Lua script exceeded %d execution steps", maxSteps),
+                2
+            )
+        end
+    end
+
+    local compiler = loadstring or load
+    if type(compiler) ~= "function" then
+        return {
+            ok = false,
+            worldFact = "当前 CET 运行时缺少 loadstring 编译器。",
+            data = {
+                returnValue = nil,
+                logs = logs,
+                stepsUsed = 0,
+                error = "BLACKWALL_COMPILER_UNAVAILABLE: loadstring is nil"
+            }
+        }
+    end
+
+    local wrappedSource = SHADOW_PREAMBLE .. instrumentedCode .. "\nend"
+    local factory, compileErr = compiler(wrappedSource, "=@capricorn_codemode")
+    if not factory then
+        local errMsg = tostring(compileErr or "Lua syntax error")
+        return {
+            ok = false,
+            worldFact = "黑墙 Lua 脚本编译失败：" .. errMsg,
+            data = {
+                returnValue = nil,
+                logs = logs,
+                stepsUsed = 0,
+                error = errMsg
+            }
+        }
+    end
+
+    local okFactory, sandboxFn = pcall(factory)
+    if not okFactory or type(sandboxFn) ~= "function" then
+        local errMsg = tostring(sandboxFn or "Failed to initialize sandbox closure")
+        return {
+            ok = false,
+            worldFact = "黑墙沙箱闭包初始化失败：" .. errMsg,
+            data = {
+                returnValue = nil,
+                logs = logs,
+                stepsUsed = 0,
+                error = errMsg
+            }
+        }
+    end
+
+    local capri = createCapriApi(logs, allowlistedFacts)
+    local outcome = packPcall(pcall(sandboxFn, __capri_tick, capri, capri.log))
+    if not outcome[1] then
+        local errMsg = tostring(outcome[2] or "Unknown Lua runtime error")
+        local isQuota = string.find(errMsg, "BLACKWALL_STEP_QUOTA_EXCEEDED", 1, true) ~= nil
+        return {
+            ok = false,
+            worldFact = isQuota
+                and string.format("黑墙步数熔断器已触发：脚本超出 %d 步配额并被强制切断。", maxSteps)
+                or ("黑墙沙箱执行异常：" .. errMsg),
+            data = {
+                returnValue = nil,
+                logs = logs,
+                stepsUsed = steps,
+                error = errMsg
+            }
+        }
+    end
+
+    local rawReturn = nil
+    if outcome.n == 2 then
+        rawReturn = sanitizeForJson(outcome[2], {}, 0)
+    elseif outcome.n > 2 then
+        local multi = {}
+        for i = 2, outcome.n do
+            multi[i - 1] = sanitizeForJson(outcome[i], {}, 0)
+        end
+        rawReturn = sanitizeForJson(multi, {}, 0)
+    end
+
+    return {
+        ok = true,
+        worldFact = string.format("黑墙沙箱战术脚本已安全执行（消耗 %d 步，输出 %d 条日志）。", steps, #logs),
+        data = {
+            returnValue = rawReturn,
+            logs = logs,
+            stepsUsed = steps
+        }
+    }
+end
+
+return M

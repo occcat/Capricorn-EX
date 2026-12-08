@@ -41,6 +41,9 @@ cpSync(path.join(repoRoot, ".env.example"), path.join(hostStageRoot, ".env.examp
 if (existsSync(path.join(repoRoot, "README.md"))) {
   cpSync(path.join(repoRoot, "README.md"), path.join(hostStageRoot, "README.md"));
 }
+if (existsSync(path.join(repoRoot, "skills"))) {
+  cpSync(path.join(repoRoot, "skills"), path.join(hostStageRoot, "skills"), { recursive: true });
+}
 cpSync(path.join(hostDir, "package.json"), path.join(hostStageRoot, "host", "package.json"));
 cpSync(path.join(hostDir, "dist"), path.join(hostStageRoot, "host", "dist"), { recursive: true });
 cpSync(path.join(repoRoot, "scripts", "start-host.ps1"), path.join(hostStageRoot, "scripts", "start-host.ps1"));

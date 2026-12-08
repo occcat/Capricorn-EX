@@ -16,6 +16,8 @@ local M = {
         hudScale = 1.0,
         hudOpacity = 0.88,
         allowSwarmEyes = true,
+        allowBlackwall = true,
+        enableLuaCodeMode = true,
         proactiveChatter = "normal",
         clearMemoryNonce = 0,
         previewAnimation = "",
@@ -37,7 +39,7 @@ local function writeFileSafe(path, content)
 end
 
 function M.nowMs()
-    return math.floor(os.clock() * 1000)
+    return (os.time() * 1000) + (math.floor(os.clock() * 1000) % 1000)
 end
 
 function M.load()

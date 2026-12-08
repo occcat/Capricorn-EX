@@ -1,6 +1,7 @@
 # Dependencies
 node_modules/
 host/node_modules/
+host/node_modules
 
 # Build & Release outputs
 host/dist/
@@ -35,3 +36,6 @@ Desktop.ini
 .idea/
 *.swp
 *.log
+
+# Parallel git worktrees
+.worktree/

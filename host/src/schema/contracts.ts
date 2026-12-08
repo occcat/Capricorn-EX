@@ -8,7 +8,8 @@ export const ANIMATION_STATES = [
   "playful",
   "teasing",
   "combat_high",
-  "swarm_eyes"
+  "swarm_eyes",
+  "blackwall_breach"
 ] as const;
 
 export type AnimationState = (typeof ANIMATION_STATES)[number];
@@ -40,6 +41,8 @@ export const ModSettingsSchema = z.object({
   hudScale: z.number().min(0.6).max(1.6).default(1.0),
   hudOpacity: z.number().min(0.25).max(1.0).default(0.88),
   allowSwarmEyes: z.boolean().default(true),
+  allowBlackwall: z.boolean().default(true),
+  enableLuaCodeMode: z.boolean().default(true),
   proactiveChatter: z.enum(CHATTER_LEVELS).default("normal"),
   clearMemoryNonce: z.number().int().nonnegative().default(0),
   previewAnimation: z.string().max(32).default(""),
@@ -107,7 +110,9 @@ export const GAME_ACTION_NAMES = [
   "teleport",
   "set_quest_fact",
   "get_quest_fact",
-  "hud_effect"
+  "hud_effect",
+  "blackwall_pulse",
+  "lua_exec"
 ] as const;
 
 export type GameActionName = (typeof GAME_ACTION_NAMES)[number];
@@ -147,7 +152,7 @@ export const ModActionResultSchema = z.object({
   seq: z.number().int().positive(),
   ok: z.boolean(),
   action: z.string(),
-  worldFact: z.string().max(400),
+  worldFact: z.string().max(1600),
   data: z.record(z.string(), z.unknown()).default({})
 });
 

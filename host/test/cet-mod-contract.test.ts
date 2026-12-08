@@ -12,6 +12,7 @@ const LUA_FILES = [
   "modules/config.lua",
   "modules/ipc.lua",
   "modules/telemetry.lua",
+  "modules/lua_sandbox.lua",
   "modules/actions.lua",
   "modules/hud.lua",
   "modules/settings_ui.lua"
@@ -32,16 +33,25 @@ describe("CET Lua Mod Sandbox Safety & Protocol Contract", () => {
     expect(configLua).toContain('customProxyUrl = ""');
   });
 
-  it("supports all 8 Capri animation states and all game action contracts, and keeps ImGui strictly out of onUpdate", async () => {
+  // Aligns all 9 Capri animation states (including blackwall_breach) and GAME_ACTION_NAMES (including blackwall_pulse & lua_exec)
+  it("supports all 9 Capri animation states and all game action contracts, and keeps ImGui strictly out of onUpdate", async () => {
     const hudLua = await readFile(path.join(MOD_ROOT, "modules/hud.lua"), "utf8");
     const settingsLua = await readFile(path.join(MOD_ROOT, "modules/settings_ui.lua"), "utf8");
     const actionsLua = await readFile(path.join(MOD_ROOT, "modules/actions.lua"), "utf8");
     const initLua = await readFile(path.join(MOD_ROOT, "init.lua"), "utf8");
 
+    const animationStates: readonly string[] = ANIMATION_STATES;
+    expect(animationStates).toHaveLength(9);
+    expect(animationStates).toContain("blackwall_breach");
+
     for (const anim of ANIMATION_STATES) {
       expect(settingsLua).toContain(`"${anim}"`);
     }
     expect(hudLua).toContain("SWARM_EYE_OFFSETS");
+
+    const gameActions: readonly string[] = GAME_ACTION_NAMES;
+    expect(gameActions).toContain("blackwall_pulse");
+    expect(gameActions).toContain("lua_exec");
 
     for (const action of GAME_ACTION_NAMES) {
       if (action === "hud_effect") continue;

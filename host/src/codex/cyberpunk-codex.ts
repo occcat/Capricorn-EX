@@ -52,12 +52,36 @@ export const CYBERPUNK_CODEX: readonly CodexEntry[] = [
     description: "朱迪留在公寓的定制不朽屠杀霰弹枪。"
   },
   {
+    id: "Items.Preset_Borg4a_HauntedGun",
+    category: "weapon",
+    nameZh: "厄瑞玻斯",
+    nameEn: "Erebus",
+    aliases: ["厄瑞玻斯", "erebus", "黑墙冲锋枪", "黑墙武器", "黑墙枪"],
+    description: "神舆地堡深处锻造的黑墙不朽动力冲锋枪，弹丸裹挟黑墙数据洪流，可直接撕裂重伤敌对目标。"
+  },
+  {
     id: "Items.AdvancedSandevistanApogeePlusPlus",
     category: "cyberware",
     nameZh: "军用科技「远地点」斯安威斯坦",
     nameEn: "Militech Apogee Sandevistan",
     aliases: ["远地点", "斯安威斯坦", "沙德威斯坦", "sandevistan", "apogee", "时停义体"],
     description: "大卫·马丁内斯同款军用原型级神经加速操作系统，可随时开关时间延缓。"
+  },
+  {
+    id: "Items.HauntedCyberdeck_Legendary",
+    category: "cyberware",
+    nameZh: "军用科技「篇章」Mk.6",
+    nameEn: "Militech Canto Mk.6",
+    aliases: ["篇章", "篇章mk6", "canto", "militech canto", "黑墙接入仓", "黑墙义体", "军用科技篇章"],
+    description: "封印着黑墙彼岸流窜意识碎片的军用科技实验型网络接入仓，可引导黑墙网关协议烧穿敌方神经回路。"
+  },
+  {
+    id: "Items.BlackWallProgram",
+    category: "cyberware",
+    nameZh: "黑墙网关芯片",
+    nameEn: "Blackwall Gateway",
+    aliases: ["黑墙网关", "黑墙芯片", "blackwall gateway", "黑墙快速破解"],
+    description: "军用科技黑墙网关快速破解底层协议芯片，可在局部战区掀起连锁黑墙突触脉冲。"
   },
   {
     id: "Items.FirstAidWhiffV2",

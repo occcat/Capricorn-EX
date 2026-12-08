@@ -20,6 +20,7 @@ export interface DecisionsClientOptions {
   timeoutMs?: number;
   fetchFn?: (url: string, init?: RequestInit) => Promise<Response>;
   allowSwarmEyes?: () => boolean;
+  allowBlackwall?: () => boolean;
 }
 
 const DecisionsApiResponseSchema = z.object({
@@ -38,21 +39,29 @@ const DecisionsApiResponseSchema = z.object({
 export function localHeuristicDecision(
   utterance: string,
   telemetry: PlayerTelemetry | undefined,
-  allowSwarmEyes: boolean = true
+  allowSwarmEyes: boolean = true,
+  allowBlackwall: boolean = true
 ): TurnDecision {
   const text = utterance.trim().toLowerCase();
 
-  const fastPatterns = /叫车|召唤.*车|车.*召唤|来辆车|清.*通缉|通缉.*清|消星|消.*通缉|抹.*通缉|加点钱|给点钱|刷.*钱|欧金|回血|补血|加满血|改.*天气|下雨|天亮|天黑|调时间/;
-  const agentPatterns = /武器|武士刀|义体|背包|配一套|传送|瞬移|任务|图鉴|查一下|属性|护甲|耐力|套装|帮我弄/;
+  const blackwallTacticalPatterns =
+    /黑墙|篇章|厄瑞玻斯|blackwall|canto|erebus|摄像头|炮塔|瘫痪|时停|慢动作|背刺|身后|致盲|短路|非致命/;
+  const blackwallBreachPatterns = /黑墙|篇章|厄瑞玻斯|blackwall|canto|erebus/;
+  const fastPatterns =
+    /叫车|召唤.*车|车.*召唤|来辆车|清.*通缉|通缉.*清|消星|消.*通缉|抹.*通缉|加点钱|给点钱|刷.*钱|欧金|回血|补血|加满血|改.*天气|下雨|天亮|天黑|调时间/;
+  const agentPatterns =
+    /武器|武士刀|义体|背包|配一套|传送|瞬移|任务|图鉴|查一下|属性|护甲|耐力|套装|帮我弄/;
   const memoryPatterns = /记住|我喜欢|我最讨厌|以后都|答应我|上次我们|别忘了|我的流派/;
   const swarmPatterns = /灵魂杀手|soulkiller|荒坂|恭子|kyoko|你到底是什么|真身|芯片覆写|怪物|多少双眼睛/;
   const teasingPatterns = /笨|菜|撞墙|死了|嘲笑|垃圾|切|哼/;
 
-  const route: TurnRoute = fastPatterns.test(text)
-    ? "fast_action"
-    : agentPatterns.test(text)
-      ? "pi_agent"
-      : "chat_only";
+  const route: TurnRoute = blackwallTacticalPatterns.test(text)
+    ? "pi_agent"
+    : fastPatterns.test(text)
+      ? "fast_action"
+      : agentPatterns.test(text)
+        ? "pi_agent"
+        : "chat_only";
 
   const memoryCategory: MemoryCategory = /答应|保证|约好/.test(text)
     ? "promise"
@@ -62,6 +71,9 @@ export function localHeuristicDecision(
         ? "episode"
         : "none";
 
+  if (allowBlackwall && blackwallBreachPatterns.test(text)) {
+    return { route, animation: "blackwall_breach", glitchLevel: 2.8, memoryCategory, source: "local-fallback" };
+  }
   if (allowSwarmEyes && (swarmPatterns.test(text) || (telemetry && telemetry.health > 0 && telemetry.health / Math.max(1, telemetry.maxHealth) < 0.22))) {
     return { route, animation: "swarm_eyes", glitchLevel: 2.6, memoryCategory, source: "local-fallback" };
   }
@@ -85,6 +97,7 @@ export class OpenAiDecisionRouter {
   private readonly timeoutMs: number;
   private readonly fetchFn: (url: string, init?: RequestInit) => Promise<Response>;
   private readonly allowSwarmEyes: () => boolean;
+  private readonly allowBlackwall: () => boolean;
 
   constructor(options: DecisionsClientOptions = {}) {
     this.apiKey = options.apiKey;
@@ -93,6 +106,7 @@ export class OpenAiDecisionRouter {
     this.timeoutMs = options.timeoutMs ?? 2500;
     this.fetchFn = options.fetchFn ?? ((url, init) => globalThis.fetch(url, init));
     this.allowSwarmEyes = options.allowSwarmEyes ?? (() => true);
+    this.allowBlackwall = options.allowBlackwall ?? (() => true);
   }
 
   cancelPending(): void {
@@ -102,12 +116,15 @@ export class OpenAiDecisionRouter {
   async evaluateTurn(utterance: string, telemetry?: PlayerTelemetry): Promise<TurnDecision> {
     const currentRevision = ++this.revision;
     const allowSwarm = this.allowSwarmEyes();
-    const fallback = localHeuristicDecision(utterance, telemetry, allowSwarm);
+    const allowBw = this.allowBlackwall();
+    const fallback = localHeuristicDecision(utterance, telemetry, allowSwarm, allowBw);
     if (!this.apiKey || !utterance.trim()) return fallback;
 
-    const permittedAnimations = allowSwarm
-      ? [...ANIMATION_STATES]
-      : ANIMATION_STATES.filter((state) => state !== "swarm_eyes");
+    const permittedAnimations = ANIMATION_STATES.filter((state) => {
+      if (state === "swarm_eyes" && !allowSwarm) return false;
+      if (state === "blackwall_breach" && !allowBw) return false;
+      return true;
+    });
 
     const body = {
       model: this.model,
@@ -141,19 +158,21 @@ export class OpenAiDecisionRouter {
         {
           type: "choice",
           name: "route",
-          instructions: "Select chat_only for conversation/banter; fast_action for a single immediate action (heal, eddies, clear wanted, summon default car, time/weather); pi_agent for multi-step equipment builds, codex lookups, teleports, or quest facts.",
+          instructions:
+            "Select chat_only for conversation/banter; fast_action for a single immediate simple action (heal, eddies, clear wanted, summon default car, time/weather); pi_agent for Blackwall pulse/gear (Canto, Erebus, Blackwall Gateway), composite tactical Lua maneuvers (disable cameras/turrets, time dilation, teleport behind target, blind/short-circuit/non-lethal takedowns), multi-step equipment builds, codex lookups, teleports, or quest facts.",
           choices: ["chat_only", "fast_action", "pi_agent"]
         },
         {
           type: "choice",
           name: "animation",
-          instructions: "Select Capri's holo-HUD animation matching the emotional and combat context.",
+          instructions:
+            "Select Capri's holo-HUD animation matching the emotional and combat context (use blackwall_breach when unleashing Blackwall protocols, Canto, or Erebus).",
           choices: permittedAnimations
         },
         {
           type: "score",
           name: "glitch_level",
-          instructions: "Rate Relic neural glitch intensity from 0 (calm) to 3 (extreme Soulkiller swarm overload).",
+          instructions: "Rate Relic neural glitch intensity from 0 (calm) to 3 (extreme Soulkiller swarm or Blackwall breach overload).",
           levels: ["calm", "subtle", "unstable", "overload"]
         },
         {
