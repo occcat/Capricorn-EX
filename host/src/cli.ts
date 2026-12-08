@@ -1,15 +1,14 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { discoverCyberpunkPaths } from "./discovery/game-path.js";
 import { CetIpcBridge } from "./ipc/cet-ipc-bridge.js";
-import { CyberpunkGameMcpServer, type JsonRpcRequest } from "./mcp/game-mcp-server.js";
-import { CapricornOrchestrator } from "./orchestrator.js";
-import { probeSystemProxy } from "./proxy/system-proxy.js";
-import { PiGameAgent } from "./agent/pi-game-agent.js";
-import { OpenAiDecisionRouter } from "./decisions/openai-decisions.js";
+import {
+  CyberpunkGameMcpServer,
+  type JsonRpcRequest,
+  type McpProfile
+} from "./mcp/game-mcp-server.js";
 
 function loadDotEnv(repoRoot: string): void {
   for (const candidate of [path.join(repoRoot, ".env"), path.join(process.cwd(), ".env")]) {
@@ -39,6 +38,9 @@ function resolveRuntimeDir(): string {
 interface CliFlags {
   ipcDir?: string;
   offlineSimulate?: boolean;
+  profile?: McpProfile;
+  skillsDir?: string;
+  traceFile?: string;
   textOnly: boolean;
 }
 
@@ -49,9 +51,20 @@ function parseBooleanFlag(raw: string): boolean | undefined {
   return undefined;
 }
 
+function parseProfileFlag(raw: string | undefined): McpProfile | undefined {
+  if (!raw) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "baseline") return "baseline";
+  if (normalized === "optimized") return "optimized";
+  return undefined;
+}
+
 function parseCliFlags(args: readonly string[]): CliFlags {
   let ipcDir: string | undefined;
   let offlineSimulate: boolean | undefined;
+  let profile: McpProfile | undefined;
+  let skillsDir: string | undefined;
+  let traceFile: string | undefined;
   let textOnly = false;
 
   for (let i = 0; i < args.length; i += 1) {
@@ -74,9 +87,52 @@ function parseCliFlags(args: readonly string[]): CliFlags {
 
     if (arg.startsWith("--ipc-dir=")) {
       const val = arg.slice("--ipc-dir=".length).trim();
-      if (val) {
-        ipcDir = path.resolve(val);
+      if (val) ipcDir = path.resolve(val);
+      continue;
+    }
+
+    if (arg === "--profile") {
+      const parsed = parseProfileFlag(args[i + 1]);
+      if (parsed) {
+        profile = parsed;
+        i += 1;
       }
+      continue;
+    }
+
+    if (arg.startsWith("--profile=")) {
+      const parsed = parseProfileFlag(arg.slice("--profile=".length));
+      if (parsed) profile = parsed;
+      continue;
+    }
+
+    if (arg === "--skills-dir") {
+      const next = args[i + 1];
+      if (next && !next.startsWith("--")) {
+        skillsDir = path.resolve(next);
+        i += 1;
+      }
+      continue;
+    }
+
+    if (arg.startsWith("--skills-dir=")) {
+      const val = arg.slice("--skills-dir=".length).trim();
+      if (val) skillsDir = path.resolve(val);
+      continue;
+    }
+
+    if (arg === "--trace-file") {
+      const next = args[i + 1];
+      if (next && !next.startsWith("--")) {
+        traceFile = path.resolve(next);
+        i += 1;
+      }
+      continue;
+    }
+
+    if (arg.startsWith("--trace-file=")) {
+      const val = arg.slice("--trace-file=".length).trim();
+      if (val) traceFile = path.resolve(val);
       continue;
     }
 
@@ -101,9 +157,7 @@ function parseCliFlags(args: readonly string[]): CliFlags {
 
     if (arg.startsWith("--offline-simulate=")) {
       const parsed = parseBooleanFlag(arg.slice("--offline-simulate=".length));
-      if (parsed !== undefined) {
-        offlineSimulate = parsed;
-      }
+      if (parsed !== undefined) offlineSimulate = parsed;
       continue;
     }
   }
@@ -111,8 +165,21 @@ function parseCliFlags(args: readonly string[]): CliFlags {
   return {
     ...(ipcDir !== undefined ? { ipcDir } : {}),
     ...(offlineSimulate !== undefined ? { offlineSimulate } : {}),
+    ...(profile !== undefined ? { profile } : {}),
+    ...(skillsDir !== undefined ? { skillsDir } : {}),
+    ...(traceFile !== undefined ? { traceFile } : {}),
     textOnly
   };
+}
+
+function appendTraceSafe(traceFile: string | undefined, entry: Record<string, unknown>): void {
+  if (!traceFile) return;
+  try {
+    mkdirSync(path.dirname(traceFile), { recursive: true });
+    appendFileSync(traceFile, JSON.stringify(entry) + "\n", "utf8");
+  } catch {
+    // Never disrupt stdio JSON-RPC framing
+  }
 }
 
 async function main(): Promise<void> {
@@ -123,23 +190,29 @@ async function main(): Promise<void> {
   const hasExplicitSubcommand = rawArg2 !== undefined && !rawArg2.startsWith("--");
   const subcommand = hasExplicitSubcommand ? rawArg2 : "run";
   const cliFlags = parseCliFlags(hasExplicitSubcommand ? process.argv.slice(3) : process.argv.slice(2));
-
   const runtimeDir = resolveRuntimeDir();
-  const soulPath = existsSync(path.join(repoRoot, "SOUL.md"))
-    ? path.join(repoRoot, "SOUL.md")
-    : path.resolve(process.cwd(), "SOUL.md");
-  const paths = await discoverCyberpunkPaths({ fallbackRuntimeDir: runtimeDir });
-  const resolvedIpcDir = cliFlags.ipcDir ?? paths.ipcDir;
-  const resolvedOfflineSimulate =
-    cliFlags.offlineSimulate ?? (cliFlags.ipcDir !== undefined ? false : !paths.gameDir);
-  const resolvedAgentModel = process.env.CAPRICORN_AGENT_MODEL ?? "gpt-6.2-sol";
 
+  // Ultra-fast MCP stdio path (<30ms cold start, zero heavy Pi runtime bundle imports)
   if (subcommand === "mcp") {
+    let resolvedIpcDir = cliFlags.ipcDir;
+    let resolvedOfflineSimulate = cliFlags.offlineSimulate;
+    if (!resolvedIpcDir) {
+      const { discoverCyberpunkPaths } = await import("./discovery/game-path.js");
+      const paths = await discoverCyberpunkPaths({ fallbackRuntimeDir: runtimeDir });
+      resolvedIpcDir = paths.ipcDir;
+      resolvedOfflineSimulate = resolvedOfflineSimulate ?? !paths.gameDir;
+    } else {
+      resolvedOfflineSimulate = resolvedOfflineSimulate ?? false;
+    }
+
     const bridge = new CetIpcBridge({
       ipcDir: resolvedIpcDir,
       offlineSimulate: resolvedOfflineSimulate
     });
-    const mcp = new CyberpunkGameMcpServer(bridge);
+    const mcp = new CyberpunkGameMcpServer(bridge, {
+      ...(cliFlags.profile !== undefined ? { profile: cliFlags.profile } : {}),
+      ...(cliFlags.skillsDir !== undefined ? { skillsDir: cliFlags.skillsDir } : {})
+    });
     const rl = readline.createInterface({ input: process.stdin, terminal: false });
     let requestChain: Promise<void> = Promise.resolve();
 
@@ -148,6 +221,7 @@ async function main(): Promise<void> {
       if (!trimmed) return;
       requestChain = requestChain
         .then(async () => {
+          const startedAt = Date.now();
           let req: JsonRpcRequest;
           try {
             req = JSON.parse(trimmed) as JsonRpcRequest;
@@ -161,8 +235,26 @@ async function main(): Promise<void> {
             );
             return;
           }
+
+          appendTraceSafe(cliFlags.traceFile, {
+            timestampMs: startedAt,
+            direction: "request",
+            id: req.id ?? null,
+            method: req.method,
+            ...(req.params !== undefined ? { params: req.params } : {})
+          });
+
           const res = await mcp.handleRequest(req);
           if (res) {
+            const endedAt = Date.now();
+            appendTraceSafe(cliFlags.traceFile, {
+              timestampMs: endedAt,
+              direction: "response",
+              id: res.id,
+              ...(res.result !== undefined ? { result: res.result } : {}),
+              ...(res.error !== undefined ? { error: res.error } : {}),
+              durationMs: endedAt - startedAt
+            });
             process.stdout.write(JSON.stringify(res) + "\n");
           }
         })
@@ -179,6 +271,29 @@ async function main(): Promise<void> {
     });
     return;
   }
+
+  const [
+    { discoverCyberpunkPaths },
+    { probeSystemProxy },
+    { PiGameAgent },
+    { OpenAiDecisionRouter },
+    { CapricornOrchestrator }
+  ] = await Promise.all([
+    import("./discovery/game-path.js"),
+    import("./proxy/system-proxy.js"),
+    import("./agent/pi-game-agent.js"),
+    import("./decisions/openai-decisions.js"),
+    import("./orchestrator.js")
+  ]);
+
+  const soulPath = existsSync(path.join(repoRoot, "SOUL.md"))
+    ? path.join(repoRoot, "SOUL.md")
+    : path.resolve(process.cwd(), "SOUL.md");
+  const paths = await discoverCyberpunkPaths({ fallbackRuntimeDir: runtimeDir });
+  const resolvedIpcDir = cliFlags.ipcDir ?? paths.ipcDir;
+  const resolvedOfflineSimulate =
+    cliFlags.offlineSimulate ?? (cliFlags.ipcDir !== undefined ? false : !paths.gameDir);
+  const resolvedAgentModel = process.env.CAPRICORN_AGENT_MODEL ?? "gpt-6.2-sol";
 
   if (subcommand === "doctor") {
     const systemProxy = await probeSystemProxy();

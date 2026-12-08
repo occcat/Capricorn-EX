@@ -11,7 +11,8 @@
     "doctor": "tsx src/cli.ts doctor",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "benchmark:ab": "node dist/benchmark/mcp-ab-runner.js --mode ab --concurrency 8 --scenarios all"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "latest",

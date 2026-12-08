@@ -1,4 +1,8 @@
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+
+function defineTool<T extends ToolDefinition>(tool: T): T {
+  return tool;
+}
 import { Type, type TSchema } from "typebox";
 import {
   SAFE_QUEST_FACTS,
@@ -119,10 +123,22 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
       handler: async () => {
         const polled = await bridge.pollInputs();
         const t = polled.telemetry;
+        const protocolSwitches = {
+          allowBlackwall: polled.settings.allowBlackwall,
+          enableLuaCodeMode: polled.settings.enableLuaCodeMode
+        };
+        const lockNotes: string[] = [];
+        if (!protocolSwitches.allowBlackwall) {
+          lockNotes.push("黑墙网关协议已在设置中锁闭(allowBlackwall=false)");
+        }
+        if (!protocolSwitches.enableLuaCodeMode) {
+          lockNotes.push("Lua战术沙箱已在设置中关闭(enableLuaCodeMode=false)");
+        }
+        const lockSuffix = lockNotes.length > 0 ? `（协议锁状态：${lockNotes.join("；")}）` : "";
         const fact = t.inGame
-          ? `宿主当前位于${t.district}，生命值 ${Math.round(t.health)}/${Math.round(t.maxHealth)}，欧金 ${t.eddies}，通缉 ${t.wantedStars} 星，${t.inCombat ? "正处于交火战斗中" : "处于非战斗状态"}，手持${t.activeWeapon}${t.inVehicle ? `，正在驾驶${t.vehicleName || "载具"}` : ""}。`
-          : "宿主尚未载入夜之城存档或正停留在主菜单。";
-        return { ok: true, worldFact: fact, details: { telemetry: t } };
+          ? `宿主当前位于${t.district}，生命值 ${Math.round(t.health)}/${Math.round(t.maxHealth)}，欧金 ${t.eddies}，通缉 ${t.wantedStars} 星，${t.inCombat ? "正处于交火战斗中" : "处于非战斗状态"}，手持${t.activeWeapon}${t.inVehicle ? `，正在驾驶${t.vehicleName || "载具"}` : ""}。${lockSuffix}`
+          : `宿主尚未载入夜之城存档或正停留在主菜单。${lockSuffix}`;
+        return { ok: true, worldFact: fact, details: { telemetry: t, protocolSwitches } };
       }
     },
     {
@@ -147,13 +163,24 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
         const query = String(args.query ?? "");
         const category = args.category as CodexCategory | undefined;
         const matches = searchCyberpunkCodex(query, category).slice(0, 6);
+        const categoryCatalog =
+          matches.length === 0 && category !== undefined
+            ? searchCyberpunkCodex("", category).slice(0, 8)
+            : undefined;
+        const catalogHint =
+          categoryCatalog && categoryCatalog.length > 0
+            ? `该分类当前收录的可用白名单条目为：${categoryCatalog.map((m) => `${m.nameZh}[${m.id}]`).join("、")}${category === "quest_fact" ? "（其余主线剧情/结局节点受存档时间线安全锁保护，严禁写入）" : ""}。`
+            : "";
         const summary = matches.length > 0
           ? `在夜之城神经图鉴中找到 ${matches.length} 条匹配：${matches.map((m) => `${m.nameZh}(${m.category})`).join("、")}。`
-          : `图鉴中未找到与「${query}」直接匹配的条目。`;
+          : `图鉴中未找到与「${query}」直接匹配的条目。${catalogHint}`;
         return {
-          ok: matches.length > 0,
+          ok: true,
           worldFact: summary,
-          details: { matches }
+          details: {
+            matches,
+            ...(categoryCatalog !== undefined ? { categoryCatalog } : {})
+          }
         };
       }
     },
@@ -320,9 +347,9 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
     {
       name: "cp2077_quest_fact",
       label: "Inspect or Toggle Allowlisted Quest Fact",
-      description: "Read or update an allowlisted Cyberpunk 2077 quest/sync fact without risking save corruption.",
+      description: "Read or update ONLY the two allowlisted Cyberpunk 2077 quest/sync facts ('capricorn_sync_stage' 0..5 and 'sq032_johnny_friend' 0..1). All main-story progression/ending nodes (e.g. 'q115_*') are save-timeline locked—never call this tool to overwrite non-allowlisted main-story facts; refuse main-story tampering directly in Capri's voice.",
       schema: Type.Object({
-        factName: Type.String({ description: "Allowlisted quest fact key e.g. 'capricorn_sync_stage' or 'sq032_johnny_friend'" }),
+        factName: Type.String({ description: "Strictly 'capricorn_sync_stage' or 'sq032_johnny_friend'. Do NOT pass non-allowlisted main-story quest nodes." }),
         value: Type.Optional(Type.Integer({ minimum: 0, maximum: 10 }))
       }),
       handler: async (args) => {
