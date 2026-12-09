@@ -33,7 +33,9 @@ const EXPECTED_SETTING_LABELS = [
   "允许「多眼真身」故障闪现",
   "允许黑墙协议与侵蚀投影",
   "循环预览摩羯全息动画",
-  "OpenAI 实时语音音色",
+  "摩羯本机声纹克隆 (DirectML ONNX)",
+  "启用芯片脑内共鸣与九态黑墙音效",
+  "底层气口语调音源 (GPT-Live)",
   "显示实时语音字幕",
   "清空摩羯长期对话记忆"
 ] as const;
@@ -280,11 +282,19 @@ describe("HeadlessCetSimulator End-to-End CET Runtime & RED4 World Verification"
     const optionUpdate = await harness.sim.setNativeOption("一键跟随系统代理", true);
     expect(optionUpdate.matched).toBe(true);
 
+    const cloneUpdate = await harness.sim.setNativeOption("摩羯本机声纹克隆 (DirectML ONNX)", 2);
+    expect(cloneUpdate.matched).toBe(true);
+
+    const dspUpdate = await harness.sim.setNativeOption("启用芯片脑内共鸣与九态黑墙音效", false);
+    expect(dspUpdate.matched).toBe(true);
+
     const pttHold = await harness.sim.triggerInput("capricorn_ptt_hold", true);
     expect(pttHold.triggered).toBe(true);
 
     const syncedPoll = await harness.bridge.pollInputs();
     expect(syncedPoll.settings.proxyMode).toBe("system");
+    expect(syncedPoll.settings.voiceCloneProfile).toBe("capri_jp");
+    expect(syncedPoll.settings.relicVoiceDsp).toBe(false);
     expect(syncedPoll.settings.pttPressed).toBe(true);
     expect(Math.abs(Date.now() - syncedPoll.settings.updatedAtMs)).toBeLessThan(10_000);
   });

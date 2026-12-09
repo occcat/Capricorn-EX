@@ -26,15 +26,20 @@ export type ChatterLevel = (typeof CHATTER_LEVELS)[number];
 export const HUD_ANCHORS = ["top_right", "top_left", "bottom_right", "bottom_left"] as const;
 export type HudAnchor = (typeof HUD_ANCHORS)[number];
 
-export const VOICE_OPTIONS = ["quartz", "marin", "pearl", "coral", "sage", "ash"] as const;
+export const VOICE_OPTIONS = ["coral", "marin", "quartz", "pearl", "sage", "ash"] as const;
 export type VoiceOption = (typeof VOICE_OPTIONS)[number];
+
+export const VOICE_CLONE_PROFILES = ["capri_zh", "capri_jp", "capri_en", "custom", "off"] as const;
+export type VoiceCloneProfile = (typeof VOICE_CLONE_PROFILES)[number];
 
 export const ModSettingsSchema = z.object({
   enabled: z.boolean().default(true),
   proxyMode: z.enum(PROXY_MODES).default("direct"),
   customProxyUrl: z.string().max(256).default(""),
   pickupMode: z.enum(PICKUP_MODES).default("ptt"),
-  voice: z.enum(VOICE_OPTIONS).default("quartz"),
+  voice: z.enum(VOICE_OPTIONS).default("coral"),
+  voiceCloneProfile: z.enum(VOICE_CLONE_PROFILES).default("capri_zh"),
+  relicVoiceDsp: z.boolean().default(true),
   bilingualCaptions: z.boolean().default(true),
   hudVisible: z.boolean().default(true),
   hudAnchor: z.enum(HUD_ANCHORS).default("top_right"),

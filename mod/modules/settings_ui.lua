@@ -32,7 +32,23 @@ local CHATTER_CODES = { "off", "low", "normal", "chatty" }
 local CHATTER_LABELS_ZH = { "关闭", "低频克制", "标准互动", "话痨摩羯" }
 local CHATTER_LABELS_EN = { "Off", "Low", "Normal", "Chatty Capri" }
 
-local VOICE_CODES = { "quartz", "marin", "pearl", "coral", "sage", "ash" }
+local VOICE_CODES = { "coral", "marin", "quartz", "pearl", "sage", "ash" }
+
+local CLONE_CODES = { "capri_zh", "capri_jp", "capri_en", "custom", "off" }
+local CLONE_LABELS_ZH = {
+    "摩羯·中配灵动少女 (默认)",
+    "摩羯·日版古贺葵风",
+    "摩羯·英版叛逆少女",
+    "自定义原版干声 (voices/)",
+    "关闭本地变声 (直出)"
+}
+local CLONE_LABELS_EN = {
+    "Capri · Mandarin Lively (Default)",
+    "Capri · JP Aoi Koga Style",
+    "Capri · EN Brittany Style",
+    "Custom Reference WAV (voices/)",
+    "Off (Raw GPT-Live)"
+}
 
 local function indexOf(list, target)
     for idx, val in ipairs(list) do
@@ -268,7 +284,32 @@ function M.setupNativeSettings(config, hud)
         end
     )
 
-    -- 4. Voice & Memory
+    -- 4. Original Capri Voice Cloning, Biochip DSP & Memory
+    M.optionRefs.voiceClone = ns.addSelectorString(
+        "/capricorn_ex/memory",
+        i18n.t("opt_voice_clone"),
+        i18n.t("opt_voice_clone_desc"),
+        isZh and CLONE_LABELS_ZH or CLONE_LABELS_EN,
+        indexOf(CLONE_CODES, config.values.voiceCloneProfile),
+        1,
+        function(idx)
+            config.values.voiceCloneProfile = CLONE_CODES[idx] or "capri_zh"
+            config.save()
+        end
+    )
+
+    M.optionRefs.relicDsp = ns.addSwitch(
+        "/capricorn_ex/memory",
+        i18n.t("opt_relic_dsp"),
+        i18n.t("opt_relic_dsp_desc"),
+        config.values.relicVoiceDsp,
+        true,
+        function(state)
+            config.values.relicVoiceDsp = state
+            config.save()
+        end
+    )
+
     M.optionRefs.voice = ns.addSelectorString(
         "/capricorn_ex/memory",
         i18n.t("opt_voice"),
@@ -277,7 +318,7 @@ function M.setupNativeSettings(config, hud)
         indexOf(VOICE_CODES, config.values.voice),
         1,
         function(idx)
-            config.values.voice = VOICE_CODES[idx] or "quartz"
+            config.values.voice = VOICE_CODES[idx] or "coral"
             config.save()
         end
     )
@@ -316,7 +357,7 @@ function M.syncOptionToNative(refKey, val)
 end
 
 function M.drawStudioWindow(config, hud, hostState)
-    ImGui.SetNextWindowSize(460, 480, ImGuiCond.FirstUseEver)
+    ImGui.SetNextWindowSize(480, 540, ImGuiCond.FirstUseEver)
     local shouldDraw = ImGui.Begin("Capricorn-EX Studio (摩羯控制台)")
     if shouldDraw then
         local online = hostState and hostState.hostOnline
@@ -329,12 +370,27 @@ function M.drawStudioWindow(config, hud, hostState)
         ImGui.Separator()
 
         if ImGui.BeginTabBar("CapricornStudioTabs") then
-            if ImGui.BeginTabItem("代理与语音设置") then
+            if ImGui.BeginTabItem("代理与摩羯声纹") then
                 local enabledVal, enabledChanged = ImGui.Checkbox("启用摩羯芯片同步", config.values.enabled)
                 if enabledChanged then
                     config.values.enabled = enabledVal
                     config.save()
                     M.syncOptionToNative("enabled", enabledVal)
+                end
+
+                local cloneIdx = indexOf(CLONE_CODES, config.values.voiceCloneProfile) - 1
+                local nextCloneIdx, cloneClicked = ImGui.Combo("摩羯本地声纹克隆", cloneIdx, CLONE_LABELS_ZH, #CLONE_LABELS_ZH)
+                if cloneClicked then
+                    config.values.voiceCloneProfile = CLONE_CODES[nextCloneIdx + 1] or "capri_zh"
+                    config.save()
+                    M.syncOptionToNative("voiceClone", nextCloneIdx + 1)
+                end
+
+                local dspVal, dspChanged = ImGui.Checkbox("启用芯片脑内共鸣与九态黑墙音效 (Relic DSP)", config.values.relicVoiceDsp)
+                if dspChanged then
+                    config.values.relicVoiceDsp = dspVal
+                    config.save()
+                    M.syncOptionToNative("relicDsp", dspVal)
                 end
 
                 local luaModeVal, luaModeChanged = ImGui.Checkbox("启用语音 CET Lua Code Mode 沙箱", config.values.enableLuaCodeMode)
