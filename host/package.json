@@ -1,6 +1,6 @@
 {
   "name": "capricorn-ex-host",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Capricorn-EX (摩羯) OpenAI-only companion host for Cyberpunk 2077 CET",
   "type": "module",
@@ -12,7 +12,9 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "benchmark:ab": "node dist/benchmark/mcp-ab-runner.js --mode ab --concurrency 8 --scenarios all"
+    "benchmark:ab": "node dist/benchmark/mcp-ab-runner.js --mode ab --concurrency 8 --scenarios all",
+    "enroll-voice": "node dist/cli.js enroll-voice",
+    "test-voice": "node dist/cli.js test-voice"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "latest",
@@ -28,5 +30,8 @@
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
     "vitest": "^3.0.8"
+  },
+  "optionalDependencies": {
+    "onnxruntime-node": "^1.31.1"
   }
 }

@@ -37,5 +37,14 @@ Desktop.ini
 *.swp
 *.log
 
+# Local ONNX voice models & user enrolled reference audio
+models/
+voices/*.wav
+voices/*.mp3
+voices/*.flac
+voices/*.ogg
+voices/*.pcm*
+voices/*.se.json
+
 # Parallel git worktrees
 .worktree/

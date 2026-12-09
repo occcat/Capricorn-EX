@@ -1,27 +1,29 @@
-[size=6][b]Capricorn-EX v0.2.0 — 摩羯 (Project Capricorn) Live Voice AI & Blackwall Companion[/b][/size]
+[size=6][b]Capricorn-EX v0.3.0 — 摩羯 (Project Capricorn) Live Voice Clone & Blackwall Companion[/b][/size]
 [i]"We're sharing the same pink and squishy CPU. Relax — I'm willing to ride shotgun."[/i]
 
-受《赛博朋克：边缘行者 2》荒坂「摩羯计划（Project Capricorn）」与《往日之影》黑墙协议启发打造的《赛博朋克 2077》脑内全双工实时语音伴侣 Mod。基于 OpenAI GPT-Live、Decisions 人设隔离架构、纯游戏沙箱 Pi Agent（默认 [font=Courier New]gpt-6.2-sol[/font]）与原生 Skill Over MCP 驱动，配有九态程序化全息动画 HUD 与原生 Mods 设置页。
+受《赛博朋克：边缘行者 2》荒坂「摩羯计划（Project Capricorn）」与《往日之影》黑墙协议启发打造的《赛博朋克 2077》脑内全双工实时语音伴侣 Mod。基于 OpenAI GPT-Live + Windows DirectML 本地实时摩羯声纹克隆、九态 Relic 脑机/黑墙 DSP、Decisions 人设隔离架构、纯游戏沙箱 Pi Agent（默认 [font=Courier New]gpt-6.2-sol[/font]）与原生 Skill Over MCP 驱动，配有九态程序化全息动画 HUD 与原生 Mods 设置页。
 
-[size=5][b]核心特性 (v0.2.0 新增黑墙与语音 Lua 战术编排)[/b][/size]
+[size=5][b]核心特性 (v0.3.0 新增 DirectML 本地摩羯声纹克隆与九态脑机黑墙 DSP)[/b][/size]
 [list]
-[*][b]全双工脑内语音互动[/b]：支持按键说话（PTT）与自由麦（VAD），随时开口打断，摩羯以符合原著灵魂设定（SOUL.md）的红衣少女语气实时回应。
-[*][b]9 态程序化全息 Relic 动画 HUD[/b]：涵盖呼吸悬浮、倾听声波、实时语音口型律动、毒舌残影、战斗高频脉冲、第 4 集「多眼真身」故障彩蛋以及第 9 态 [b]黑墙数据侵蚀投影 (blackwall_breach)[/b]。
+[*][b]本地 DirectML 实时摩羯声纹克隆（零 Python 守护进程）[/b]：Windows 进程内直接驱动 OpenVoice V2 ONNX（AMD / NVIDIA / Intel 显卡 DirectML 硬件加速，RX 9070 XT 实测 400ms 语音块仅耗时 17.2ms，自动回退 CPU），内置中配（capri_zh）、日配古贺葵风格（capri_jp）、英配 Brittany Lauda 风格（capri_en）三套 256 维声纹，并支持拖入 [font=Courier New]voices\capri-reference.wav[/font] 一键零样本热克隆 1:1 动画原版音色。
+[*][b]九态联动 Relic 脑机芯片与黑墙侵蚀实时 DSP[/b]：24kHz 实时骨传导滤波与 11.5ms 神经微重影；进入第 4 集「多眼真身（swarm_eyes）」时自动切入双路异步颗粒移调复调合唱，进入第 9 态「黑墙侵蚀（blackwall_breach）」时叠加次谐波环形调制与数字比特破碎。
+[*][b]全双工脑内语音互动[/b]：支持按键说话（PTT）与自由麦（VAD），5ms 零残留即时打断，摩羯以符合原著灵魂设定（SOUL.md）的红衣少女语气实时回应。
 [*][b]《往日之影》黑墙协议与平民零误伤铁律[/b]：支持一键配齐军用科技「篇章」Mk.6、厄瑞玻斯、黑墙网关芯片三件套，释放自动识别敌我、严格保护无辜路人的范围黑墙脉冲。
 [*][b]语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙[/b]：一句话编排「瘫痪摄像头 + 开启斯安威斯坦慢动作 + 瞬移狙击手身后背刺」等复合连招；内置宿主词法防火墙 + CET 50,000 步熔断沙箱，100% 物理剥离任何真实操作系统文件/命令权限并锁死主线存档安全。
-[*][b]原生游戏内设置页 + 一键跟随系统代理[/b]：完整集成 Native Settings UI（主菜单与暂停菜单 Mods 页）与 CET 控制台双面板；网络代理默认关闭（直连），支持一键开启「跟随系统代理」及独立开关黑墙协议与 Lua 战术沙箱。
+[*][b]原生游戏内设置页 + 一键跟随系统代理[/b]：完整集成 Native Settings UI（主菜单与暂停菜单 Mods 页）与 CET 控制台双面板；支持热切换原版声纹档位、脑机 DSP 质感、黑墙协议与系统代理。
 [/list]
 
 [size=5][b]前置依赖[/b][/size]
 [list]
 [*][b]必选[/b]：Cyber Engine Tweaks (v1.30+，已在 v1.38.1 及无头 LuaJIT 2.1 引擎验证)
 [*][b]推荐（可选）[/b]：Native Settings UI (v1.96+，用于开启主菜单与暂停菜单原生 Mods 设置页；未安装时自动回退至 CET 控制台内置设置窗口)
-[*][b]宿主运行环境[/b]：Windows 10/11 + Node.js 22+ + 你自己的 OpenAI API Key
+[*][b]宿主运行环境[/b]：Windows 10/11 (x64) + Node.js 22+ + 你自己的 OpenAI API Key
 [/list]
 
 [size=5][b]安装步骤[/b][/size]
 [list=1]
-[*]使用 Vortex 安装 [b]Capricorn-EX-CET-Mod-v0.2.0.zip[/b]，或将其解压到《赛博朋克 2077》游戏根目录。
-[*]解压 [b]Capricorn-EX-Companion-Host-v0.2.0.zip[/b] 到任意目录，将 [font=Courier New].env.example[/font] 复制为 [font=Courier New].env[/font] 并填入你的 [font=Courier New]OPENAI_API_KEY[/font]。
-[*]双击运行 [font=Courier New]scripts\start-host.cmd[/font]（自动探测 Steam / GOG 游戏目录），启动游戏即可在「Mods -> Capricorn-EX」中调节语音、黑墙协议、动画与系统代理设置。
+[*]使用 Vortex 安装 [b]Capricorn-EX-CET-Mod-v0.3.0.zip[/b]，或将其解压到《赛博朋克 2077》游戏根目录。
+[*]解压 [b]Capricorn-EX-Companion-Host-v0.3.0.zip[/b] 到任意目录，将 [font=Courier New].env.example[/font] 复制为 [font=Courier New].env[/font] 并填入你的 [font=Courier New]OPENAI_API_KEY[/font]。
+[*]（可选，开启本地摩羯声纹克隆）在解压目录运行 [font=Courier New]powershell -ExecutionPolicy Bypass -File scripts\download-voice-models.ps1[/font] 拉取 OpenVoice V2 ONNX 权重；如需 1:1 复刻原片干声，将 10~30 秒摩羯人声放入 [font=Courier New]voices\capri-reference.wav[/font] 并双击 [font=Courier New]scripts\enroll-voice.cmd[/font]。
+[*]双击运行 [font=Courier New]scripts\start-host.cmd[/font]（自动探测 Steam / GOG 游戏目录），启动游戏即可在「Mods -> Capricorn-EX」中实时切换摩羯声纹档位、脑机芯片音效、黑墙协议与系统代理设置。
 [/list]

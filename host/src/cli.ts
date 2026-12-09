@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -9,6 +10,12 @@ import {
   type JsonRpcRequest,
   type McpProfile
 } from "./mcp/game-mcp-server.js";
+import {
+  ANIMATION_STATES,
+  VOICE_CLONE_PROFILES,
+  type AnimationState,
+  type VoiceCloneProfile
+} from "./schema/contracts.js";
 
 function loadDotEnv(repoRoot: string): void {
   for (const candidate of [path.join(repoRoot, ".env"), path.join(process.cwd(), ".env")]) {
@@ -41,7 +48,11 @@ interface CliFlags {
   profile?: McpProfile;
   skillsDir?: string;
   traceFile?: string;
+  voiceProfile: VoiceCloneProfile;
+  voiceState: AnimationState;
+  noPlay: boolean;
   textOnly: boolean;
+  positionals: string[];
 }
 
 function parseBooleanFlag(raw: string): boolean | undefined {
@@ -59,23 +70,68 @@ function parseProfileFlag(raw: string | undefined): McpProfile | undefined {
   return undefined;
 }
 
+function parseVoiceCloneProfile(raw: string | undefined): VoiceCloneProfile | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim() as VoiceCloneProfile;
+  return (VOICE_CLONE_PROFILES as readonly string[]).includes(trimmed) ? trimmed : undefined;
+}
+
+function parseAnimationState(raw: string | undefined): AnimationState | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim() as AnimationState;
+  return (ANIMATION_STATES as readonly string[]).includes(trimmed) ? trimmed : undefined;
+}
+
 function parseCliFlags(args: readonly string[]): CliFlags {
   let ipcDir: string | undefined;
   let offlineSimulate: boolean | undefined;
   let profile: McpProfile | undefined;
   let skillsDir: string | undefined;
   let traceFile: string | undefined;
+  let voiceProfile: VoiceCloneProfile = "capri_zh";
+  let voiceState: AnimationState = "speaking";
+  let noPlay = false;
   let textOnly = false;
+  const positionals: string[] = [];
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (!arg) continue;
 
-    if (arg === "--text-only") {
+    if (arg === "--text-only" || arg === "--no-audio") {
       textOnly = true;
       continue;
     }
-
+    if (arg === "--no-play") {
+      noPlay = true;
+      continue;
+    }
+    if (arg === "--voice-profile") {
+      const parsed = parseVoiceCloneProfile(args[i + 1]);
+      if (parsed) {
+        voiceProfile = parsed;
+        i += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith("--voice-profile=")) {
+      const parsed = parseVoiceCloneProfile(arg.slice("--voice-profile=".length));
+      if (parsed) voiceProfile = parsed;
+      continue;
+    }
+    if (arg === "--state") {
+      const parsed = parseAnimationState(args[i + 1]);
+      if (parsed) {
+        voiceState = parsed;
+        i += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith("--state=")) {
+      const parsed = parseAnimationState(arg.slice("--state=".length));
+      if (parsed) voiceState = parsed;
+      continue;
+    }
     if (arg === "--ipc-dir") {
       const next = args[i + 1];
       if (next && !next.startsWith("--")) {
@@ -84,13 +140,11 @@ function parseCliFlags(args: readonly string[]): CliFlags {
       }
       continue;
     }
-
     if (arg.startsWith("--ipc-dir=")) {
       const val = arg.slice("--ipc-dir=".length).trim();
       if (val) ipcDir = path.resolve(val);
       continue;
     }
-
     if (arg === "--profile") {
       const parsed = parseProfileFlag(args[i + 1]);
       if (parsed) {
@@ -99,13 +153,11 @@ function parseCliFlags(args: readonly string[]): CliFlags {
       }
       continue;
     }
-
     if (arg.startsWith("--profile=")) {
       const parsed = parseProfileFlag(arg.slice("--profile=".length));
       if (parsed) profile = parsed;
       continue;
     }
-
     if (arg === "--skills-dir") {
       const next = args[i + 1];
       if (next && !next.startsWith("--")) {
@@ -114,13 +166,11 @@ function parseCliFlags(args: readonly string[]): CliFlags {
       }
       continue;
     }
-
     if (arg.startsWith("--skills-dir=")) {
       const val = arg.slice("--skills-dir=".length).trim();
       if (val) skillsDir = path.resolve(val);
       continue;
     }
-
     if (arg === "--trace-file") {
       const next = args[i + 1];
       if (next && !next.startsWith("--")) {
@@ -129,18 +179,15 @@ function parseCliFlags(args: readonly string[]): CliFlags {
       }
       continue;
     }
-
     if (arg.startsWith("--trace-file=")) {
       const val = arg.slice("--trace-file=".length).trim();
       if (val) traceFile = path.resolve(val);
       continue;
     }
-
     if (arg === "--no-offline-simulate") {
       offlineSimulate = false;
       continue;
     }
-
     if (arg === "--offline-simulate") {
       const next = args[i + 1];
       if (next && !next.startsWith("--")) {
@@ -154,11 +201,13 @@ function parseCliFlags(args: readonly string[]): CliFlags {
       offlineSimulate = true;
       continue;
     }
-
     if (arg.startsWith("--offline-simulate=")) {
       const parsed = parseBooleanFlag(arg.slice("--offline-simulate=".length));
       if (parsed !== undefined) offlineSimulate = parsed;
       continue;
+    }
+    if (!arg.startsWith("--")) {
+      positionals.push(arg);
     }
   }
 
@@ -168,7 +217,11 @@ function parseCliFlags(args: readonly string[]): CliFlags {
     ...(profile !== undefined ? { profile } : {}),
     ...(skillsDir !== undefined ? { skillsDir } : {}),
     ...(traceFile !== undefined ? { traceFile } : {}),
-    textOnly
+    voiceProfile,
+    voiceState,
+    noPlay,
+    textOnly,
+    positionals
   };
 }
 
@@ -272,18 +325,122 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (subcommand === "enroll-voice") {
+    const { LocalVoiceCloner } = await import("./live/local-voice-cloner.js");
+    const cloner = new LocalVoiceCloner({ repoRoot });
+    const inputPath = cliFlags.positionals[0] ?? path.join(repoRoot, "voices", "capri-reference.wav");
+    const enrolled = await cloner.enrollReferenceAudioFile(inputPath);
+    process.stdout.write(
+      JSON.stringify(
+        {
+          ok: true,
+          provider: cloner.activeProvider,
+          sourceFile: enrolled.sourceFile,
+          durationSec: enrolled.durationSec,
+          savedEmbedding: cloner.customSeJsonPath,
+          savedReferenceWav: cloner.customWavPath
+        },
+        null,
+        2
+      ) + "\n"
+    );
+    return;
+  }
+
+  if (subcommand === "test-voice") {
+    const { LocalVoiceCloner, float32ToPcm16Buffer } = await import("./live/local-voice-cloner.js");
+    const { RelicVoiceDsp } = await import("./live/relic-dsp.js");
+    const { decodeWavToMonoFloat32, encodeMonoFloat32ToWav, resampleLinear } = await import("./live/stft.js");
+    const { WinMmDuplexAudioBridge } = await import("./live/winmm-audio.js");
+
+    const cloner = new LocalVoiceCloner({ repoRoot });
+    await cloner.init();
+    const dsp = new RelicVoiceDsp(24000);
+    mkdirSync(path.join(repoRoot, "voices"), { recursive: true });
+    const tempSrcWav = path.join(repoRoot, "voices", ".sapi-test-source.wav");
+
+    let src24k: Float32Array;
+    if (process.platform === "win32") {
+      const sapiPs = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('${tempSrcWav.replace(/'/g, "''")}'); $s.Speak('喂，宿主！摩羯神经回路本地声纹同步完成。想在夜之城炸点什么吗？'); $s.Dispose()`;
+      const sapi = spawnSync("powershell.exe", ["-NoProfile", "-Command", sapiPs], { encoding: "utf8" });
+      if (sapi.status !== 0 || !existsSync(tempSrcWav)) {
+        throw new Error("Windows SAPI test speech failed: " + (sapi.stderr || "unknown"));
+      }
+      const rawWav = readFileSync(tempSrcWav);
+      const decoded = decodeWavToMonoFloat32(rawWav);
+      src24k = resampleLinear(decoded.samples, decoded.sampleRate, 24000);
+    } else {
+      src24k = new Float32Array(24000);
+      for (let i = 0; i < src24k.length; i += 1) {
+        src24k[i] = Math.sin((2 * Math.PI * 220 * i) / 24000) * 0.25;
+      }
+    }
+
+    const t0 = performance.now();
+    const converted = await cloner.convertBuffer24k(src24k, cliFlags.voiceProfile);
+    const shaped = dsp.processFloat32(converted, {
+      enabled: true,
+      animation: cliFlags.voiceState,
+      glitchLevel:
+        cliFlags.voiceState === "blackwall_breach"
+          ? 2.2
+          : cliFlags.voiceState === "swarm_eyes"
+            ? 2.4
+            : 0.4,
+      allowSwarmEyes: true,
+      allowBlackwall: true
+    });
+    const elapsedMs = Number((performance.now() - t0).toFixed(2));
+
+    const outPreviewPath = path.join(
+      repoRoot,
+      "voices",
+      `preview-${cliFlags.voiceProfile}-${cliFlags.voiceState}.wav`
+    );
+    writeFileSync(outPreviewPath, encodeMonoFloat32ToWav(shaped, 24000));
+
+    if (!cliFlags.noPlay && process.platform === "win32") {
+      const audio = new WinMmDuplexAudioBridge(() => undefined);
+      audio.start();
+      await new Promise((r) => setTimeout(r, 350));
+      audio.playPcmBase64(float32ToPcm16Buffer(shaped).toString("base64"));
+      await new Promise((r) => setTimeout(r, Math.ceil((shaped.length / 24000) * 1000) + 400));
+      audio.stop();
+    }
+
+    process.stdout.write(
+      JSON.stringify(
+        {
+          ok: true,
+          provider: cloner.activeProvider,
+          profile: cliFlags.voiceProfile,
+          state: cliFlags.voiceState,
+          audioDurationSec: Number((shaped.length / 24000).toFixed(2)),
+          processingMs: elapsedMs,
+          rtf: Number(((elapsedMs / 1000) / (shaped.length / 24000)).toFixed(4)),
+          previewWav: outPreviewPath
+        },
+        null,
+        2
+      ) + "\n"
+    );
+    return;
+  }
+
   const [
     { discoverCyberpunkPaths },
     { probeSystemProxy },
     { PiGameAgent },
     { OpenAiDecisionRouter },
-    { CapricornOrchestrator }
+    { CapricornOrchestrator },
+    { LocalVoiceCloner }
   ] = await Promise.all([
     import("./discovery/game-path.js"),
     import("./proxy/system-proxy.js"),
     import("./agent/pi-game-agent.js"),
     import("./decisions/openai-decisions.js"),
-    import("./orchestrator.js")
+    import("./orchestrator.js"),
+    import("./live/local-voice-cloner.js")
   ]);
 
   const soulPath = existsSync(path.join(repoRoot, "SOUL.md"))
@@ -297,6 +454,8 @@ async function main(): Promise<void> {
 
   if (subcommand === "doctor") {
     const systemProxy = await probeSystemProxy();
+    const cloner = new LocalVoiceCloner({ repoRoot });
+    const voiceStatus = await cloner.getStatus();
     const bridge = new CetIpcBridge({ ipcDir: resolvedIpcDir, offlineSimulate: true });
     const agent = new PiGameAgent({
       runtimeDir,
@@ -309,7 +468,7 @@ async function main(): Promise<void> {
     agent.dispose();
 
     const report = {
-      version: "0.2.0",
+      version: "0.3.0",
       platform: process.platform,
       soulFound: existsSync(soulPath),
       openAiKeyConfigured: Boolean(process.env.OPENAI_API_KEY),
@@ -317,6 +476,11 @@ async function main(): Promise<void> {
       gameDiscovery: paths,
       defaultProxyMode: "direct",
       detectedSystemProxyWhenEnabled: systemProxy,
+      localVoiceEngine: {
+        ...voiceStatus,
+        defaultProfile: "capri_zh",
+        relicVoiceDspDefault: true
+      },
       activeGameOnlyTools: tools
     };
     await new Promise<void>((resolve) => {
@@ -326,6 +490,7 @@ async function main(): Promise<void> {
   }
 
   const orchestrator = new CapricornOrchestrator({
+    repoRoot,
     soulPath,
     runtimeDir,
     ipcDir: resolvedIpcDir,
@@ -339,7 +504,7 @@ async function main(): Promise<void> {
 
   await orchestrator.start();
   process.stderr.write(
-    `[Capricorn-EX] Host ready | IPC: ${resolvedIpcDir} | Proxy: ${orchestrator.proxyController.summaryBadge}\n`
+    `[Capricorn-EX] Host ready | IPC: ${resolvedIpcDir} | Proxy: ${orchestrator.proxyController.summaryBadge} | LocalVoice: ${orchestrator.voiceCloner.activeProvider}\n`
   );
 
   if (subcommand === "repl") {

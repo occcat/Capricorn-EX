@@ -2,11 +2,11 @@
 
 <img src="docs/assets/banner.svg" alt="Capricorn-EX · 摩羯" width="100%" />
 
-**住进你和 V 共用神经回路里的《边缘行者 2》全双工脑内语音伴侣**
+**住进你和 V 共用神经回路里的《边缘行者 2》全双工原版声纹与黑墙脑内伴侣**
 
 <p>
   <img src="https://img.shields.io/badge/Cyberpunk%202077-CET%201.38%2B-FF2A5F?style=for-the-badge" alt="Cyberpunk 2077 CET 1.38+" />
-  <img src="https://img.shields.io/badge/Voice-OpenAI%20GPT--Live-000000?style=for-the-badge" alt="OpenAI GPT-Live" />
+  <img src="https://img.shields.io/badge/Voice-GPT--Live%20%2B%20DirectML%20OpenVoice%20V2-000000?style=for-the-badge" alt="OpenAI GPT-Live + DirectML OpenVoice V2" />
   <img src="https://img.shields.io/badge/Isolation-OpenAI%20Decisions-22A6F2?style=for-the-badge" alt="OpenAI Decisions" />
   <img src="https://img.shields.io/badge/Sandbox-Pi%20Agent%20Game%20MCP-6C47FF?style=for-the-badge" alt="Pi Agent Game MCP" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639?style=for-the-badge" alt="License MIT" /></a>
@@ -20,7 +20,7 @@ Capricorn-EX（摩羯）将《赛博朋克：边缘行者 2》中荒坂「灵魂
 
 ## 快速开始
 
-Capricorn-EX 运行在 Windows 10/11《赛博朋克 2077》（Steam / GOG）环境，同时支持在 macOS 开发机上通过独立无头 LuaJIT 2.1 CET 仿真器完成全套离线开发、分级测试、24 场景盲测评估与 Nexus Mods 发行打包。
+Capricorn-EX 100% 独立运行在 Windows 10/11《赛博朋克 2077》（Steam / GOG）游戏电脑上（零外部服务器或 Python 依赖），同时支持在 macOS 开发机上通过独立无头 LuaJIT 2.1 CET 仿真器完成全套离线开发、分级测试、24 场景盲测评估与 Nexus Mods 发行打包。
 
 ### 1. 安装
 
@@ -29,16 +29,23 @@ Capricorn-EX 运行在 Windows 10/11《赛博朋克 2077》（Steam / GOG）环�
 **1.1 从发行包直接安装（Nexus Mods / Vortex / 手动解压）**
 
 1. 确保游戏已安装 **Cyber Engine Tweaks（v1.38+）**；推荐同时安装 **Native Settings UI（v1.96+）** 以开启游戏主菜单原生 `Mods` 设置页（未安装时会自动回退到 CET 控制台内置工作台）。
-2. 用 Vortex 安装 `Capricorn-EX-CET-Mod-v0.2.0.zip`，或直接解压到《赛博朋克 2077》游戏根目录（自动落位至 `bin/x64/plugins/cyber_engine_tweaks/mods/CapricornEX/`）。
-3. 解压 `Capricorn-EX-Companion-Host-v0.2.0.zip`，复制 `.env.example` 为 `.env` 并填入你的 `OPENAI_API_KEY`，双击 `scripts/start-host.cmd` 即可（自动探测 Steam 与 GOG 游戏目录，使用 Windows 内置 `.NET WinMM` 音频桥，无需安装 C++ 编译链或 FFmpeg）。
+2. 用 Vortex 安装 `Capricorn-EX-CET-Mod-v0.3.0.zip`，或直接解压到《赛博朋克 2077》游戏根目录（自动落位至 `bin/x64/plugins/cyber_engine_tweaks/mods/CapricornEX/`）。
+3. 解压 `Capricorn-EX-Companion-Host-v0.3.0.zip`，复制 `.env.example` 为 `.env` 并填入你的 `OPENAI_API_KEY`。
+4. **（推荐）启用本地 DirectML 摩羯原版声纹克隆**：在解压目录执行 `cd host && npm install`（自动获取 Windows `onnxruntime-node` DirectML 运行时）并运行 `powershell -ExecutionPolicy Bypass -File scripts\download-voice-models.ps1` 拉取 OpenVoice V2 ONNX 权重；如需 1:1 复刻动画原片干声，将 10~30 秒干净摩羯人声保存为 `voices\capri-reference.wav` 并双击 `scripts\enroll-voice.cmd`（详见 [`voices/README.md`](voices/README.md)）。
+5. 双击 `scripts\start-host.cmd` 启动摩羯语音宿主（自动探测 Steam 与 GOG 游戏目录，使用 Windows 内置 `.NET WinMM` 音频桥，无需安装 C++ 编译链或 FFmpeg）。
 
 **1.2 从源码构建与一键热部署（开发者模式）**
 
 ```bash
-# 1. 安装 Host 依赖并执行环境自检
+# 1. 安装 Host 依赖（Windows 自动包含 onnxruntime-node DirectML 加速）并拉取本地声纹模型
 cd host
 npm install
+powershell -ExecutionPolicy Bypass -File ../scripts/download-voice-models.ps1
 npm run doctor
+
+# 1b. （可选）从 voices/capri-reference.wav 提取自定义 256 维摩羯声纹并离线试听三态合成效果
+npm run enroll-voice
+npm run test-voice
 
 # 2. 在 Windows 游戏电脑将 mod/ 一键同步至 2077 插件目录
 powershell -ExecutionPolicy Bypass -File ../scripts/deploy-dev.ps1
@@ -63,6 +70,7 @@ npm start
 
 | 特性 | 它能做什么 |
 |---|---|
+| **进程内 DirectML 实时摩羯声纹克隆 + 九态 Relic/黑墙 DSP** | 无需 Python 守护进程，Node.js 进程内直接以 Windows DirectML 驱动 OpenVoice V2 ONNX（AMD RX 9070 XT 实测 `400ms` 音频块仅需 `17.16ms`，`RTF ≈ 0.046`），保留 `gpt-live-1.1` 原本的气口、轻笑与情感抑扬并实时重铸为摩羯中/日/英或 `voices/capri-reference.wav` 原片音色；叠加 24kHz 骨传导滤波、「多眼真身」双路颗粒移调集群复调与「黑墙侵蚀」次谐波破碎音效。 |
 | **全链路纯 OpenAI 驱动：单把密钥打通语音、微决策与行动大脑** | 统一采用 OpenAI 官方接口：前脑使用 `gpt-live-1.1` 全双工 24kHz 原生语音流（边听边说、随时开口打断），中枢使用 `gpt-6-luna` Decisions API 做低延迟意图分流与情绪判定，后台行动代理默认使用 `gpt-6.2-sol` 驱动 Pi Agent，无需拼凑多套第三方密钥。 |
 | **黑墙协议（Blackwall Protocol）与平民零误伤铁律** | 内置《往日之影》黑墙不朽三件套（军用科技「篇章」Mk.6、厄瑞玻斯、黑墙网关）与黑墙范围突触脉冲（`cp2077_blackwall_pulse`），底层强制敌我识别（仅作用于 `isHostile == true` 敌对目标，平民 100% 零误伤），联动第 9 态 `blackwall_breach` 全息侵蚀 HUD，支持在设置页一键锁闭。 |
 | **语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙** | 单次调用 `cp2077_lua_codemode` 即可组合 31 个 `capri.*` RED4 战术辅助 API（瘫痪监控、异常状态注入、斯安威斯坦时停、敌后背刺折跃、只读 TweakDB 自省等），由「宿主词法扫描 + CET `LuaSandbox.cpp` 词法遮蔽 + 50,000 步配额熔断」双层防火墙严密守护。 |
@@ -74,7 +82,9 @@ npm start
 
 | 能力维度 | Capricorn-EX（摩羯） | 传统串联式语音 Mod<br><sub>Whisper + LLM + TTS</sub> | 通用桌面语音 Agent<br><sub>挂载本机 Shell/MCP</sub> | 静态脚本伴侣 Mod<br><sub>固定台词触发</sub> |
 |---|:---:|:---:|:---:|:---:|
-| 全双工实时语音与随时打断 | ✓ | — | ✓ | — |
+| 全双工实时语音与 5ms 零残留随时打断 | ✓ | — | ✓ | — |
+| 进程内 DirectML 零样本原版声纹实时克隆 | ✓ | 部分（重型 Python 串联） | — | ✓（仅固定录音） |
+| 九态联动 Relic 骨传导 / 多眼复调 / 黑墙 DSP | ✓ | — | — | — |
 | 人设台词与工具底层代码物理隔离 | ✓ | — | — | ✓ |
 | 零宿主机真实系统 API 暴露风险 | ✓ | ✓ | — | ✓ |
 | 受控游戏内 Lua Code Mode 复合战术编排 | ✓ | — | — | — |
@@ -89,7 +99,10 @@ npm start
 ```mermaid
 flowchart TB
   Player["玩家麦克风 / PTT & 游戏内双设置面板"] --> Live["1. 灵魂与实时语音层 (gpt-live-1.1 + SOUL.md)"]
+  Live --> Cloner["1b. 进程内 DirectML 声纹重铸 & 九态 Relic/黑墙 DSP (OpenVoice V2 ONNX + 24kHz OLA)"]
+  Cloner --> WinMM["Windows WinMM 24kHz 低延迟播放 & 实时振幅包络"]
   Live --> Decisions["2. 微决策与人设隔离层 (gpt-6-luna + PersonaIsolationGate)"]
+  Decisions -. "9 态 HUD 与 DSP 状态联动" .-> Cloner
   Decisions --> Agent["3. 纯游戏行动大脑 (Pi Agent · 默认 gpt-6.2-sol · 零宿主系统工具)"]
   Agent <--> SkillMCP["原生 Skill Over MCP (skill:// 资源与模板 · prompts/* · cp2077_read_skill)"]
   Agent --> Tools["13 项 cp2077_* 游戏工具 + cp2077_blackwall_pulse + cp2077_lua_codemode"]
@@ -105,15 +118,22 @@ flowchart TB
 2. **微决策与人设隔离层（`host/src/decisions/`）**：通过 `POST /v1/decisions`（`gpt-6-luna`）加本地确定性规则双保险，单次评估对话路由（纯闲聊 / 快轨指令 / Pi Agent 多步编排）、摩羯 9 态全息动画状态、Relic 故障等级与记忆沉淀分类，并对后台工具产出执行严格的人设防泄漏过滤（彻底拦截 `Items.*`、`capri.*`、`BaseStatusEffect.*`、`BLACKWALL_*` 等技术标识符）。
 3. **纯游戏大脑与 CET 桥接层（`host/src/agent/` + `host/src/mcp/` + `mod/`）**：Pi Agent（**默认行动模型 `gpt-6.2-sol`**）与标准 JSON-RPC 2.0 Game MCP Server 共享 13 个纯游戏动作工具（`cp2077_get_player_state`、`cp2077_lookup_codex`、`cp2077_give_item`、`cp2077_spawn_vehicle`、`cp2077_modify_vital`、`cp2077_add_eddies`、`cp2077_set_wanted_level`、`cp2077_set_time_weather`、`cp2077_teleport`、`cp2077_quest_fact`、`cp2077_hud_cue`、`cp2077_blackwall_pulse`、`cp2077_lua_codemode`）与原生 Skill Over MCP 手册工具 `cp2077_read_skill`，通过 CET 沙箱内的单调序号原子 JSON 队列与游戏内 20Hz 消费循环交互，单帧 Lua 开销低于 0.2ms。
 
-## 三大核心战术与协议能力
+## 四大核心能力详解
 
-### 1. 黑墙协议（Blackwall Protocol）与平民零误伤铁律
+### 1. 本地 DirectML 摩羯原版声纹克隆与九态 Relic / 黑墙实时 DSP
+
+为了在不牺牲 `gpt-live-1.1` 全双工毫秒级打断与原生语气表现力的前提下还原《赛博朋克：边缘行者 2》原版摩羯的听感，v0.3.0 在游戏电脑 Node.js 进程内实现了两层纯本地实时音频管线（零外部 Python 进程，无需任何开发机中转）：
+
+- **进程内 DirectML OpenVoice V2 实时音色转换（`host/src/live/local-voice-cloner.ts` + `stft.ts`）**：纯 TypeScript 实现 1024 点基 2 FFT、周期 Hann 窗、384 采样镜像填充 STFT 与免 FFmpeg 的 RIFF/WAVE 解码及抗混叠重采样；Windows 自动优先启用 `onnxruntime-node` DirectML（`dml`）显卡加速（AMD RX 9070 XT 实测 `400ms` 语音块推理仅耗时 **`17.16ms`**，无独显自动回退 CPU）；采用首帧 `src_tone` 动态自校准与 `320ms` 步长 / `20ms` 余弦交叉淡化采样级重叠相加（Sample-Exact OLA），内置 `capri_zh` / `capri_jp` / `capri_en` 三套 256 维声纹并支持 `voices/capri-reference.wav` 热重载 `custom` 1:1 原版声纹。
+- **九态联动 Relic 脑机芯片与黑墙实时 DSP（`host/src/live/relic-dsp.ts`）**：常规态施加 `135Hz` 骨传导高通、`3.4kHz (+2.8dB)` 临场均衡与 `11.5ms` 神经微延迟重影；进入第 4 集「多眼真身（`swarm_eyes`）」时叠加 `+38/-45 cents` 双路异步颗粒移调集群复调；进入第 9 态「黑墙侵蚀（`blackwall_breach`）」时注入 `78Hz` 次谐波环形调制与比特破碎。
+
+### 2. 黑墙协议（Blackwall Protocol）与平民零误伤铁律
 
 - **《往日之影》黑墙不朽三件套精准配装**：内置精确 TweakDB 图鉴映射与中英文别名解析，支持一键发放军用科技「篇章」Mk.6 黑墙网络接入仓（`Items.HauntedCyberdeck_Legendary`）、「厄瑞玻斯」黑墙不朽冲锋枪（`Items.Preset_Borg4a_HauntedGun`）与「黑墙网关」快速破解程序芯片（`Items.BlackWallProgram`）。
 - **平民零误伤最高铁律（Civilian Zero-Harm Law）**：单步原子工具 `cp2077_blackwall_pulse` 与沙箱接口 `capri.blackwall(targetOrRadius)` 底层均强制执行敌我识别（仅作用于 `isHostile == true` 且存活的敌对目标），身旁无辜平民（`isHostile == false`）100% 免疫 `BaseStatusEffect.HauntedBlackwallForceKill`。
 - **双端协议锁防绕过**：在设置面板关闭「允许黑墙协议与侵蚀投影」（`allowBlackwall = false`）后，不仅原子脉冲工具立即锁闭，MCP Server 还会同步拦截企图通过 `cp2077_lua_codemode` 调用 `capri.blackwall` 或注入 `HauntedBlackwallForceKill` 的脚本绕过行为，并返回 `recoveryHint` 引导代理改用非致命压制手段。
 
-### 2. 语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙
+### 3. 语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙
 
 面对「瘫痪摄像头 + 开启斯安威斯坦时停 + 折跃至头目背后 + 其余杂兵致盲卡壳 + 留活口压血至 5%」等复合语音指令，`gpt-6.2-sol` 只需一次调用 `cp2077_lua_codemode` 即可一气呵成：
 
@@ -121,7 +141,7 @@ flowchart TB
 - **第 2 层（CET 运行时隔离沙箱 `mod/modules/lua_sandbox.lua`）**：严格对齐官方 CET `LuaSandbox.cpp` 规范，通过 `SHADOW_PREAMBLE` 局部变量词法遮蔽敏感全局符号，执行 **50,000 步硬配额熔断**（`BLACKWALL_STEP_QUOTA_EXCEEDED`，毫秒级切断死循环与无限递归且绝不阻塞游戏渲染），并对返回值做循环引用与深度受限净化。
 - **31 个 `capri.*` RED4 战术辅助 API**：覆盖宿主姿态与三维测距、准星锁定、敌群/平民/安防设备分层扫描、黑墙脉冲、7 种原生 RED4 快速破解异常状态（系统崩溃、义眼致盲、武器卡壳、义体过载、电磁短路、义体过热等）、精准敌方血量控制、摄像头/炮塔批量瘫痪、斯安威斯坦时间延缓、三维折跃与自动敌后背刺定位、背包/欧金/载具/通缉/天象调节以及只读 TweakDB / Quest Fact 自省。
 
-### 3. 原生 Skill Over MCP 与四级无头仿真评测体系
+### 4. 原生 Skill Over MCP 与四级无头仿真评测体系
 
 - **原生 Skill Over MCP（`host/src/mcp/game-mcp-server.ts` + `skills/`）**：通过 MCP `initialize` `instructions`、`skill://capricorn-ex/cet-lua-codemode/SKILL.md` 与 `skill://capricorn-ex/blackwall-protocol/SKILL.md` 资源、`skill://capricorn-ex/{skillName}/SKILL.md` URI 模板、可携带 `objective` 意图的 `prompts/*` 以及 `cp2077_read_skill` 工具按需供给精确常量与沙箱红线；遇错时附带结构化 `recoveryHint` 驱动单轮自愈。
 - **L0 → L3 四级无头仿真与 24 场景隔离盲测**：内置独立无头 **LuaJIT 2.1** CET + RED4 世界仿真器（`HeadlessCetSimulator`），无需启动 Windows 游戏进程即可在毫秒级验证真实 `mod/init.lua`、`sol_imgui` 9 态绘制与战场状态变迁；L3 基准在进程级隔离沙箱中驱动 `pi`（`gpt-6.2-sol`）完成 24 场景 Profile A（Baseline）vs Profile B（Optimized Skill Over MCP）A/B 盲测对比，详实指标与结论见 [`./docs/mcp-ab-evaluation.md`](./docs/mcp-ab-evaluation.md)。
@@ -162,6 +182,7 @@ node scripts/pack-nexus.mjs
 ## 文档索引
 
 - [`SOUL.md`](SOUL.md)：摩羯（Project Capricorn）完整角色灵魂设定与人设输出红线
+- [`voices/README.md`](voices/README.md)：本地 DirectML OpenVoice V2 零样本摩羯原版干声注册与游戏内热切换指南
 - [`AGENTS.md`](AGENTS.md)：仓库工程纪律、分支/Commit 规范、代码风格与分级测试总纲
 - [`docs/architecture.md`](docs/architecture.md)：三层运行时拓扑、双层黑墙 Lua 沙箱、原生 Skill Over MCP 与 9 态全息 HUD 设计
 - [`docs/protocol-and-proxy.md`](docs/protocol-and-proxy.md)：CET 本地原子 IPC 契约与系统代理热切换协议
