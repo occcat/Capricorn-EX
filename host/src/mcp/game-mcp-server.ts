@@ -455,7 +455,7 @@ export class CyberpunkGameMcpServer {
             },
             serverInfo: {
               name: "capricorn-ex-game-mcp",
-              version: "0.2.0"
+              version: "0.3.0"
             }
           }
         };
@@ -474,7 +474,7 @@ export class CyberpunkGameMcpServer {
           instructions: OPTIMIZED_SERVER_INSTRUCTIONS,
           serverInfo: {
             name: "capricorn-ex-game-mcp",
-            version: "0.2.0"
+            version: "0.3.0"
           }
         }
       };

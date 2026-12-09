@@ -10,7 +10,7 @@ const distDir = path.join(repoRoot, "dist");
 const stagingDir = path.join(distDir, "staging");
 
 const pkg = JSON.parse(readFileSync(path.join(hostDir, "package.json"), "utf8"));
-const version = pkg.version || "0.2.0";
+const version = pkg.version || "0.3.0";
 
 const tscBin = path.join(hostDir, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
 if (existsSync(tscBin)) {
@@ -34,6 +34,8 @@ writeFileSync(path.join(cetTarget, "ipc", ".gitkeep"), "");
 const hostStageRoot = path.join(stagingDir, "companion-host", "Capricorn-EX-Host");
 mkdirSync(path.join(hostStageRoot, "host"), { recursive: true });
 mkdirSync(path.join(hostStageRoot, "scripts"), { recursive: true });
+mkdirSync(path.join(hostStageRoot, "voices"), { recursive: true });
+mkdirSync(path.join(hostStageRoot, "models"), { recursive: true });
 
 cpSync(path.join(repoRoot, "SOUL.md"), path.join(hostStageRoot, "SOUL.md"));
 cpSync(path.join(repoRoot, "LICENSE"), path.join(hostStageRoot, "LICENSE"));
@@ -44,10 +46,26 @@ if (existsSync(path.join(repoRoot, "README.md"))) {
 if (existsSync(path.join(repoRoot, "skills"))) {
   cpSync(path.join(repoRoot, "skills"), path.join(hostStageRoot, "skills"), { recursive: true });
 }
+if (existsSync(path.join(repoRoot, "voices", "README.md"))) {
+  cpSync(path.join(repoRoot, "voices", "README.md"), path.join(hostStageRoot, "voices", "README.md"));
+}
+writeFileSync(path.join(hostStageRoot, "models", ".gitkeep"), "");
+
 cpSync(path.join(hostDir, "package.json"), path.join(hostStageRoot, "host", "package.json"));
 cpSync(path.join(hostDir, "dist"), path.join(hostStageRoot, "host", "dist"), { recursive: true });
-cpSync(path.join(repoRoot, "scripts", "start-host.ps1"), path.join(hostStageRoot, "scripts", "start-host.ps1"));
-cpSync(path.join(repoRoot, "scripts", "start-host.cmd"), path.join(hostStageRoot, "scripts", "start-host.cmd"));
+
+for (const scriptName of [
+  "start-host.ps1",
+  "start-host.cmd",
+  "download-voice-models.ps1",
+  "enroll-voice.cmd",
+  "preview-voice.cmd"
+]) {
+  const srcScript = path.join(repoRoot, "scripts", scriptName);
+  if (existsSync(srcScript)) {
+    cpSync(srcScript, path.join(hostStageRoot, "scripts", scriptName));
+  }
+}
 
 const cetZip = path.join(distDir, `Capricorn-EX-CET-Mod-v${version}.zip`);
 const hostZip = path.join(distDir, `Capricorn-EX-Companion-Host-v${version}.zip`);
