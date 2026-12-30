@@ -36,6 +36,13 @@ const DecisionsApiResponseSchema = z.object({
   )
 });
 
+const BLACKWALL_TERMS = /黑墙|篇章|厄瑞玻斯|blackwall|\bcanto\b|\berebus\b/i;
+
+export function isBlackwallDiscussion(text: string): boolean {
+  return BLACKWALL_TERMS.test(text) &&
+    /什么|怎么|怎样|如何|介绍|解释|讲讲|有何|不[要用许想准]|(?:^|[，,。\s请先])别|取消|禁止|\b(?:what|why|how|explain|describe|never|don['’]t|do not|stop|cancel)\b/i.test(text);
+}
+
 export function localHeuristicDecision(
   utterance: string,
   telemetry: PlayerTelemetry | undefined,
@@ -46,7 +53,9 @@ export function localHeuristicDecision(
 
   const blackwallTacticalPatterns =
     /黑墙|篇章|厄瑞玻斯|blackwall|canto|erebus|摄像头|炮塔|瘫痪|时停|慢动作|背刺|身后|致盲|短路|非致命/;
-  const blackwallBreachPatterns = /黑墙|篇章|厄瑞玻斯|blackwall|canto|erebus/;
+  if (isBlackwallDiscussion(text)) {
+    return { route: "chat_only", animation: "thinking", glitchLevel: 0, memoryCategory: "none", source: "local-fallback" };
+  }
   const fastPatterns =
     /叫车|召唤.*车|车.*召唤|来辆车|清.*通缉|通缉.*清|消星|消.*通缉|抹.*通缉|加点钱|给点钱|刷.*钱|欧金|回血|补血|加满血|改.*天气|下雨|天亮|天黑|调时间/;
   const agentPatterns =
@@ -71,7 +80,7 @@ export function localHeuristicDecision(
         ? "episode"
         : "none";
 
-  if (allowBlackwall && blackwallBreachPatterns.test(text)) {
+  if (allowBlackwall && BLACKWALL_TERMS.test(text)) {
     return { route, animation: "blackwall_breach", glitchLevel: 2.8, memoryCategory, source: "local-fallback" };
   }
   if (allowSwarmEyes && (swarmPatterns.test(text) || (telemetry && telemetry.health > 0 && telemetry.health / Math.max(1, telemetry.maxHealth) < 0.22))) {

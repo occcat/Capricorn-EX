@@ -8,7 +8,7 @@ import {
   createAgentSession,
   type AgentSession
 } from "@earendil-works/pi-coding-agent";
-import type { OpenAiDecisionRouter } from "../decisions/openai-decisions.js";
+import { isBlackwallDiscussion, type OpenAiDecisionRouter } from "../decisions/openai-decisions.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
 import {
   FORBIDDEN_HOST_SYSTEM_TOOLS,
@@ -136,15 +136,16 @@ export class PiGameAgent {
   }
 
   async executeDeterministicFastTrack(utterance: string): Promise<string> {
+    if (isBlackwallDiscussion(utterance)) return "没有执行黑墙操作。";
     const tools = new Map(
       createCyberpunkGameTools(this.options.bridge).map((tool) => [tool.name, tool])
     );
-    const text = utterance.toLowerCase();
+    const text = utterance.trim().toLowerCase();
 
     const hasPulseIntent =
-      /黑墙脉冲|脉冲.*黑墙|blackwall\s*pulse|(?:释放|发动|开启|激活|触发|放个|来一发).*黑墙|黑墙.*(?:清场|秒杀|吞噬|抹除|爆发|扫清)/.test(
-        text
-      );
+      /(?:^|[，,]\s*)(?:黑墙(?:网关)?脉冲|blackwall\s*pulse)(?:\s*\d{1,2}\s*(?:米|m))?[。！!]*$/.test(text) ||
+      /(?:释放|施放|发动|开启|激活|触发|放个|使用|来一发).*黑墙|黑墙.*(?:清场|秒杀|吞噬|抹除|爆发|扫清)/.test(text) ||
+      /\b(?:fire|activate|trigger|use|launch)\b.*blackwall/.test(text);
     const matchedBlackwallGear: string[] = [];
     if (/篇章|\bcanto\b|黑墙接入仓|黑墙义体/.test(text)) {
       matchedBlackwallGear.push("篇章");
@@ -166,7 +167,7 @@ export class PiGameAgent {
       return facts.join(" ");
     }
 
-    if (hasPulseIntent || /黑墙|\bblackwall\b/.test(text)) {
+    if (hasPulseIntent) {
       const radiusMatch = text.match(/(\d{1,2})\s*(?:米|m\b)/);
       const radiusMeters = radiusMatch ? Math.max(5, Math.min(50, Number(radiusMatch[1]))) : 20;
       const res = await tools.get("cp2077_blackwall_pulse")!.invoke({ radiusMeters });
