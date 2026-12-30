@@ -30,8 +30,8 @@ Capricorn-EX 100% 独立运行在 Windows 10/11《赛博朋克 2077》（Steam /
 
 1. 确保游戏已安装 **Cyber Engine Tweaks（v1.38+）**；推荐同时安装 **Native Settings UI（v1.96+）** 以开启游戏主菜单原生 `Mods` 设置页（未安装时会自动回退到 CET 控制台内置工作台）。
 2. 用 Vortex 安装 `Capricorn-EX-CET-Mod-v0.3.0.zip`，或直接解压到《赛博朋克 2077》游戏根目录（自动落位至 `bin/x64/plugins/cyber_engine_tweaks/mods/CapricornEX/`）。
-3. 解压 `Capricorn-EX-Companion-Host-v0.3.0.zip`，复制 `.env.example` 为 `.env` 并填入你的 `OPENAI_API_KEY`。
-4. **（推荐）启用本地 DirectML 摩羯原版声纹克隆**：在解压目录执行 `cd host && npm install`（自动获取 Windows `onnxruntime-node` DirectML 运行时）并运行 `powershell -ExecutionPolicy Bypass -File scripts\download-voice-models.ps1` 拉取 OpenVoice V2 ONNX 权重；如需 1:1 复刻动画原片干声，将 10~30 秒干净摩羯人声保存为 `voices\capri-reference.wav` 并双击 `scripts\enroll-voice.cmd`（详见 [`voices/README.md`](voices/README.md)）。
+3. 安装 **Node.js 22.19.0 或更高版本**，解压 `Capricorn-EX-Companion-Host-v0.3.0.zip`。在包含 `.env.example` 的 `Capricorn-EX-Host` 目录执行 `npm.cmd --prefix host ci --omit=dev` 安装运行依赖。不使用本地声纹时可追加 `--omit=optional`。运行 `node host\dist\cli.js doctor` 检查环境。
+4. 复制 `.env.example` 为 `.env` 并填入你的 `OPENAI_API_KEY` 以启用在线对话。若需本地声纹，运行 `powershell -ExecutionPolicy Bypass -File scripts\download-voice-models.ps1` 并按 [声纹指南](voices/README.md) 准备参考音频。
 5. 双击 `scripts\start-host.cmd` 启动摩羯语音宿主（自动探测 Steam 与 GOG 游戏目录，使用 Windows 内置 `.NET WinMM` 音频桥，无需安装 C++ 编译链或 FFmpeg）。
 
 **1.2 从源码构建与一键热部署（开发者模式）**
@@ -39,7 +39,8 @@ Capricorn-EX 100% 独立运行在 Windows 10/11《赛博朋克 2077》（Steam /
 ```bash
 # 1. 安装 Host 依赖（Windows 自动包含 onnxruntime-node DirectML 加速）并拉取本地声纹模型
 cd host
-npm install
+npm ci
+npm run build
 powershell -ExecutionPolicy Bypass -File ../scripts/download-voice-models.ps1
 npm run doctor
 

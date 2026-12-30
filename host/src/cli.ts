@@ -475,7 +475,11 @@ async function main(): Promise<void> {
       agentModel: resolvedAgentModel,
       gameDiscovery: paths,
       defaultProxyMode: "direct",
-      detectedSystemProxyWhenEnabled: systemProxy,
+      detectedSystemProxyWhenEnabled: {
+        source: systemProxy.source,
+        configured: Boolean(systemProxy.proxyUrl),
+        bypassRuleCount: systemProxy.noProxy.length
+      },
       localVoiceEngine: {
         ...voiceStatus,
         defaultProfile: "capri_zh",
