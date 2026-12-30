@@ -64,7 +64,7 @@ describe("CetIpcBridge & CyberpunkGameMcpServer loopback integration", () => {
         path.join(ipcDir, "telemetry.json"),
         JSON.stringify({
           timestampMs: Date.now(),
-          inGame: true,
+          inGame: true, modSession: "test-session",
           inCombat: false,
           health: 185,
           maxHealth: 200,
@@ -111,7 +111,7 @@ describe("CetIpcBridge & CyberpunkGameMcpServer loopback integration", () => {
                   updatedAtMs: Date.now(),
                   results: [
                     {
-                      seq: cmd.seq,
+                      seq: cmd.seq, hostSession: cmd.hostSession, modSession: cmd.modSession, commandId: cmd.commandId,
                       ok: true,
                       action: cmd.action,
                       worldFact: "已把不朽武士刀「觉」写入宿主随身背包。",

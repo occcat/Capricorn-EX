@@ -227,12 +227,19 @@ local function collectLiveNearbyNpcs(player, radius)
 end
 
 -- Several CET setters return no value. A successful call confirms submission only.
-local function submit(request, message, data)
+local function submit(request, message, data, verify)
     local ok, result = pcall(request)
     if not ok or result == false then
         return { ok = false, worldFact = "游戏未确认这次操作，请先检查当前状态。", data = {} }
     end
-    return { ok = true, worldFact = message, data = data }
+    if verify then
+        local readable, confirmed = pcall(verify)
+        if not readable or not confirmed then
+            return { ok = false, status = "unknown", worldFact = "已提交，但游戏状态未确认。请先核对，勿重复提交。", data = data }
+        end
+        return { ok = true, status = "verified", worldFact = message:gsub("已请求", "已确认"), data = data }
+    end
+    return { ok = true, status = "submitted", worldFact = message, data = data }
 end
 
 function M.execute(action, args)
@@ -361,12 +368,16 @@ function M.execute(action, args)
 
     if action == "add_eddies" then
         local amount = math.floor(tonumber(args.amount) or 0)
+        local function balance()
+            return Game.GetTransactionSystem():GetItemQuantity(player, ItemID.FromTDBID(TweakDBID.new("Items.money")))
+        end
+        local before = balance()
         return submit(function()
             if amount >= 0 then return Game.AddToInventory("Items.money", amount) end
             local ts = Game.GetTransactionSystem()
             if not ts then return false end
             return ts:RemoveItemByTDBID(player, TweakDBID.new("Items.money"), math.abs(amount))
-        end, string.format("已请求%s %d 欧金。", amount >= 0 and "转入" or "扣减", math.abs(amount)), { amount = amount })
+        end, string.format("已请求%s %d 欧金。", amount >= 0 and "转入" or "扣减", math.abs(amount)), { amount = amount }, function() return balance() == before + amount end)
     end
 
     if action == "spawn_vehicle" then
@@ -393,7 +404,12 @@ function M.execute(action, args)
             if args.restoreStamina ~= false then
                 return pools:RequestSettingStatPoolValue(eid, gamedataStatPoolType.Stamina, 100, player, true)
             end
-        end, string.format("已请求将生命值调节至 %d%%。", math.floor(hpPct)), { healthPercent = hpPct })
+        end, string.format("已请求将生命值调节至 %d%%。", math.floor(hpPct)), { healthPercent = hpPct }, function()
+            local pools = Game.GetStatPoolsSystem()
+            local eid = player:GetEntityID()
+            return math.abs(pools:GetStatPoolValue(eid, gamedataStatPoolType.Health, true) - hpPct) < 0.51
+                and (args.restoreStamina == false or pools:GetStatPoolValue(eid, gamedataStatPoolType.Stamina, true) >= 99.5)
+        end)
     end
 
     if action == "set_wanted_level" then
@@ -404,7 +420,9 @@ function M.execute(action, args)
             if stars == 0 and type(ps.ClearWantedLevel) == "function" then return ps:ClearWantedLevel() end
             if type(ps.ChangeHeatStage) ~= "function" then return false end
             return ps:ChangeHeatStage(EPreventionHeatStage[stars + 1] or stars, "CapricornOverride")
-        end, string.format("已请求将 NCPD 通缉星级调整为 %d 星。", stars), { stars = stars })
+        end, string.format("已请求将 NCPD 通缉星级调整为 %d 星。", stars), { stars = stars }, function()
+            return tonumber(EnumInt(Game.GetPreventionSystem():GetHeatStage())) == stars
+        end)
     end
 
     if action == "set_time_weather" then
