@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PiGameAgent } from "./agent/pi-game-agent.js";
+import { actionIntent } from "./decisions/action-intent.js";
 import { OpenAiDecisionRouter } from "./decisions/openai-decisions.js";
 import { CetIpcBridge } from "./ipc/cet-ipc-bridge.js";
 import { GptLiveSessionClient, transcriptTail } from "./live/gpt-live-client.js";
@@ -341,7 +342,9 @@ export class CapricornOrchestrator {
     }, 4000);
     const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry);
     if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return cancelled;
-    const chat = decision.route === "chat_only" && delegationId === null;
+    const intent = actionIntent(utterance);
+    const chat = decision.route === "chat_only" && delegationId === null &&
+      (intent.kind === "other" || intent.kind === "read" || intent.kind === "cancel");
     if (chat && !this.liveClient?.isReady) {
       await this.refreshHud(true);
       return { result: "unavailable", reply: "" };
@@ -370,7 +373,7 @@ export class CapricornOrchestrator {
     }
 
     const outcome =
-      decision.route === "fast_action"
+      intent.kind !== "other" || decision.source === "local-fallback" || decision.route === "fast_action"
         ? await this.piAgent.executeDeterministicFastTrack(utterance)
         : await this.piAgent.executePlayerIntent(utterance);
 

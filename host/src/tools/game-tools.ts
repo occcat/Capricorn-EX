@@ -265,7 +265,10 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
         amount: Type.Integer({ minimum: -1000000, maximum: 1000000, description: "Eurodollar delta" })
       }),
       handler: async (args) => {
-        const amount = Math.trunc(Number(args.amount ?? 10000));
+        const amount = args.amount;
+        if (typeof amount !== "number" || !Number.isSafeInteger(amount) || !amount || Math.abs(amount) > 1_000_000) {
+          return { ok: false, worldFact: "金额未确认，请提供明确的欧金数量。", details: {} };
+        }
         const res = await bridge.dispatchAction(
           "add_eddies",
           { amount },
