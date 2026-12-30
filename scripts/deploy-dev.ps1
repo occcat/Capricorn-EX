@@ -27,10 +27,12 @@ if (-not $GameDir -or -not (Test-Path $GameDir)) {
 $TargetModDir = Join-Path $GameDir "bin\x64\plugins\cyber_engine_tweaks\mods\CapricornEX"
 New-Item -ItemType Directory -Force -Path $TargetModDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $TargetModDir "modules") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $TargetModDir "assets") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $TargetModDir "data") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $TargetModDir "ipc") | Out-Null
 
 Copy-Item -Force (Join-Path $RepoRoot "mod\init.lua") (Join-Path $TargetModDir "init.lua")
 Copy-Item -Force (Join-Path $RepoRoot "mod\modules\*.lua") (Join-Path $TargetModDir "modules\")
+Copy-Item -Force (Join-Path $RepoRoot "mod\assets\capri.png") (Join-Path $TargetModDir "assets\capri.png")
 
 Write-Host "[Capricorn-EX] 已部署 CET 插件至: $TargetModDir" -ForegroundColor Cyan

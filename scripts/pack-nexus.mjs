@@ -23,10 +23,12 @@ mkdirSync(distDir, { recursive: true });
 const modStageRoot = path.join(stagingDir, "cet-mod");
 const cetTarget = path.join(modStageRoot, "bin", "x64", "plugins", "cyber_engine_tweaks", "mods", "CapricornEX");
 mkdirSync(path.join(cetTarget, "modules"), { recursive: true });
+mkdirSync(path.join(cetTarget, "assets"), { recursive: true });
 mkdirSync(path.join(cetTarget, "data"), { recursive: true });
 mkdirSync(path.join(cetTarget, "ipc"), { recursive: true });
 
 cpSync(path.join(repoRoot, "mod", "init.lua"), path.join(cetTarget, "init.lua"));
+cpSync(path.join(repoRoot, "mod", "assets", "capri.png"), path.join(cetTarget, "assets", "capri.png"));
 cpSync(path.join(repoRoot, "mod", "modules"), path.join(cetTarget, "modules"), { recursive: true });
 writeFileSync(path.join(cetTarget, "data", ".gitkeep"), "");
 writeFileSync(path.join(cetTarget, "ipc", ".gitkeep"), "");

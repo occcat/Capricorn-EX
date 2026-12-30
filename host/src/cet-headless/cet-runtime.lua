@@ -1754,6 +1754,49 @@ local imguiCore = {
         return H.mathFloor(r * 255) + H.mathFloor(g * 255) * 256
             + H.mathFloor(b * 255) * 65536 + H.mathFloor(a * 255) * 16777216
     end,
+    LoadTexture = function(path)
+        countDraw()
+        local file = sbIoOpen(path, "rb")
+        if not file then return nil, "Texture unavailable" end
+        local header = file:read(24)
+        file:close()
+        if not header or #header ~= 24 or H.strSub(header, 1, 8) ~= "\137PNG\r\n\26\n" then
+            return nil, "Invalid PNG"
+        end
+        local function dimension(index)
+            local a, b, c, d = H.strByte(header, index, index + 3)
+            return ((a * 256 + b) * 256 + c) * 256 + d
+        end
+        return {
+            path = path, size = { x = dimension(17), y = dimension(21) },
+            Release = function(self) self.released = true end
+        }
+    end,
+    Image = function(texture, size, uv0, uv1, tint)
+        countDraw()
+        H.assert(not texture.released and size.x > 0 and size.y > 0, "Invalid texture")
+        if uv0 or uv1 then
+            H.assert(uv0.x >= 0 and uv0.x < uv1.x and uv1.x <= 1
+                and uv0.y >= 0 and uv0.y < uv1.y and uv1.y <= 1, "Reversed or invalid UV")
+        end
+        if tint then H.assert(tint.w >= 0 and tint.w <= 1, "Invalid opacity") end
+        ui.item("image", texture.path, size.x, size.y)
+    end,
+    ImDrawListAddLine = function(_, ax, ay, bx, by)
+        countDraw()
+        local x, y = H.mathMin(ax, bx), H.mathMin(ay, by)
+        ui.record("line", "", x, y, H.mathMax(ax, bx) - x, H.mathMax(ay, by) - y)
+    end,
+    ImDrawListAddTriangleFilled = function(_, ax, ay, bx, by, cx, cy)
+        countDraw()
+        local x, y = H.mathMin(ax, bx, cx), H.mathMin(ay, by, cy)
+        ui.record("triangle", "", x, y, H.mathMax(ax, bx, cx) - x, H.mathMax(ay, by, cy) - y)
+    end,
+    ImDrawListAddQuadFilled = function(_, ax, ay, bx, by, cx, cy, dx, dy)
+        countDraw()
+        local x, y = H.mathMin(ax, bx, cx, dx), H.mathMin(ay, by, cy, dy)
+        ui.record("quad", "", x, y, H.mathMax(ax, bx, cx, dx) - x, H.mathMax(ay, by, cy, dy) - y)
+    end,
     ImDrawListAddRectFilled = function(_, x, y, right, bottom, color)
         countDraw()
         H.assert(H.type(color) == "number" and right >= x and bottom >= y, "Invalid filled rectangle")
@@ -4109,6 +4152,8 @@ local function populateSandboxEnv()
     sbEnv.ModArchiveExists = function() return false end
 
     sbEnv.ImGui = sbImGui
+    sbEnv.ImVec2 = { new = function(x, y) return { x = x, y = y } end }
+    sbEnv.ImVec4 = { new = function(x, y, z, w) return { x = x, y = y, z = z, w = w } end }
     sbEnv.ImGuiCond = sbImGuiCond
     sbEnv.ImGuiWindowFlags = sbImGuiWindowFlags
     sbEnv.ImGuiStyleVar = sbImGuiStyleVar

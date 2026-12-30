@@ -26,6 +26,34 @@ describe("CET overlay layout and controls", () => {
     return frame;
   }
 
+  it("stages the transparent front sprite and rejects mirrored or released texture draws", async () => {
+    await sim.init();
+    const png = await readFile(path.join(sim.sandboxRoot, "assets", "capri.png"));
+    expect([png.readUInt32BE(16), png.readUInt32BE(20), png[25]]).toEqual([1254, 1254, 6]);
+    expect((await sim.evalModChunk(`
+      local original = ImGui.Begin
+      ImGui.Begin = function(...)
+        ImGui.Begin = original
+        local visible = original(...)
+        local image = assert(ImGui.LoadTexture("assets/capri.png"))
+        assert(image.size.x == 1254 and image.size.y == 1254)
+        local size = ImVec2.new(57, 57)
+        local start, finish = ImVec2.new(0, 0), ImVec2.new(1, 1)
+        assert(not pcall(ImGui.Image, image, size, finish, start))
+        ImGui.SetCursorScreenPos(43, 55)
+        ImGui.Image(image, size, start, finish, ImVec4.new(1, 1, 1, 1))
+        image:Release()
+        assert(not pcall(ImGui.Image, image, size, start, finish))
+        return visible
+      end
+    `)).ok).toBe(true);
+    const frame = await sim.tick({ ui: {} });
+    expect(frame.logs).toEqual([]);
+    expect(frame.uiTrace).toContainEqual(expect.objectContaining({
+      kind: "image", label: "assets/capri.png", x: 43, y: 55, width: 57, height: 57
+    }));
+  });
+
   it("fits all nine preview buttons at narrow widths and uses a page selector with oversized fonts", async () => {
     await sim.init();
     await sim.setOverlay(true);
