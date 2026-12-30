@@ -89,14 +89,14 @@ describe("HeadlessCetSimulator End-to-End CET Runtime & RED4 World Verification"
       ...EXPECTED_SETTING_LABELS
     ]);
     expect(initialUi.windowsDrawn).toContain("##CapricornEX_RelicHUD");
-    expect(initialUi.windowsDrawn).not.toContain("Capricorn-EX Studio (摩羯控制台)");
+    expect(initialUi.windowsDrawn.some((name) => name.includes("Studio"))).toBe(false);
 
     const overlayResult = await harness.sim.setOverlay(true);
     expect(overlayResult.overlayOpen).toBe(true);
 
     const frame = await harness.sim.tick({ delta: 0.05, frames: 1, draw: true, ui: {} });
     expect(frame.windowsDrawn).toContain("##CapricornEX_RelicHUD");
-    expect(frame.windowsDrawn).toContain("Capricorn-EX Studio (摩羯控制台)");
+    expect(frame.windowsDrawn).toContain("Capricorn-EX Studio  ·  摩羯控制台###CapricornEXStudio");
     expect(frame.logs).toEqual([]);
     expect(frame.uiTrace.filter((item) => item.kind === "rect").length).toBeGreaterThan(8);
     expect(frame.colorButtonsDrawn).toBe(0);

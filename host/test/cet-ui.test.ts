@@ -1,3 +1,5 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HeadlessCetSimulator } from "../src/cet-headless/headless-cet.js";
 import { CetIpcBridge } from "../src/ipc/cet-ipc-bridge.js";
@@ -16,6 +18,174 @@ describe("CET overlay layout and controls", () => {
   afterEach(async () => {
     await bridge.close();
     await sim.close();
+  });
+
+  async function studio(tab: string, input: Record<string, string | number | boolean> = {}) {
+    const frame = await sim.tick({ delta: 0.1, ui: { tab, input, studioWidth: 480 } });
+    expect(frame.logs).toEqual([]);
+    return frame;
+  }
+
+  it("fits all nine preview buttons at narrow widths and uses a page selector with oversized fonts", async () => {
+    await sim.init();
+    await sim.setOverlay(true);
+    for (const language of [1, 2]) {
+      await sim.setNativeOption("界面语言 / Language", language);
+      for (const studioWidth of [320, 380, 480]) {
+        for (const fontSize of [16, 24]) {
+          const frame = await sim.tick({ ui: {
+            studioWidth, fontSize, tab: "hud", input: { studioPage: 2, preview_speaking: true }
+          } });
+          expect(frame.logs).toEqual([]);
+          const buttons = frame.uiTrace.filter((entry) => entry.label.includes("###preview_"));
+          expect(buttons).toHaveLength(9);
+          for (const [index, button] of buttons.entries()) {
+            expect(button.x + button.width).toBeLessThanOrEqual(studioWidth - 16);
+            expect(button.height).toBeGreaterThan(fontSize);
+            expect(button.x).toBeGreaterThanOrEqual(16);
+            const previous = buttons[index - 1];
+            if (!previous) continue;
+            if (previous.y === button.y) expect(button.x).toBeGreaterThan(previous.x + previous.width);
+            else expect(button.y).toBeGreaterThan(previous.y + previous.height);
+          }
+          expect((await sim.tick({ delta: 0.1 })).textsDrawn[0]).toContain(language === 1 ? "说话" : "Speaking");
+        }
+      }
+    }
+  });
+
+  it("supports cancelling, expiring and confirming the wipe from both entry points", async () => {
+    await sim.init();
+    await sim.setOverlay(true);
+    await studio("chat", { clearMemory: true });
+    await studio("chat", { cancelClear: true });
+    expect((await bridge.pollInputs()).settings.clearMemoryNonce).toBe(0);
+    const action = "清空摩羯长期对话记忆";
+    await sim.setNativeOption(action, null);
+    await sim.evalModChunk("local time = os.time() + 6; os.time = function() return time end");
+    await studio("chat");
+    await sim.setNativeOption(action, null);
+    expect((await bridge.pollInputs()).settings.clearMemoryNonce).toBe(0);
+    await sim.setNativeOption(action, null);
+    const nonce = (await bridge.pollInputs()).settings.clearMemoryNonce;
+    expect(nonce).toBeGreaterThan(0);
+    expect((await studio("chat")).textsDrawn.join(" ")).toContain("等待 Host 确认");
+    await sim.evalModChunk("local time = os.time() - 6; os.time = function() return time end");
+    await bridge.updateStudio({ clearMemoryAck: nonce });
+    expect((await studio("chat")).textsDrawn).toContain("长期记忆已清空。");
+    expect((await sim.getUiState()).nativeSettingsOptions).toHaveLength(19);
+  });
+
+  it("normalizes invalid stored values, preserves a failed draft, and handles an incomplete native dependency", async () => {
+    await writeFile(path.join(sim.dataDir, "settings.json"), JSON.stringify({
+      language: "bad", voice: "missing", proxyMode: "bogus", hudScale: 12, hudOpacity: -4,
+      textPrompt: "never replay", textPromptNonce: 42, pttPressed: true
+    }));
+    await sim.evalModChunk("GetMod = function() return {} end");
+    expect((await sim.init()).nativeSettingsRegistered).toBe(false);
+    await sim.setOverlay(true);
+    await bridge.updateStudio({ live: "ready" });
+    const settings = (await bridge.pollInputs()).settings;
+    expect(settings).toMatchObject({
+      language: "zh", voice: "coral", proxyMode: "direct", hudScale: 1.6,
+      hudOpacity: 0.25, textPrompt: "", textPromptNonce: 42, pttPressed: false
+    });
+    await sim.evalModChunk('require("modules/config").ipcSettingsPath = "missing/subdir/unsaved.json"');
+    const failure = await studio("chat", { textPrompt: "不要清空我", send: true });
+    expect(failure.textsDrawn.join(" ")).toContain("草稿已保留");
+    expect((await sim.evalModChunk('return require("modules/settings_ui").draftPrompt')).result).toBe("不要清空我");
+    expect((await bridge.pollInputs()).settings.textPrompt).toBe("");
+    expect((await studio("chat")).textsDrawn.join(" ")).toContain("无法写入 IPC");
+  });
+
+  it("edits a custom proxy transactionally, masks it and preserves the draft across language changes", async () => {
+    await sim.init();
+    await sim.setOverlay(true);
+    await sim.setNativeOption("一键跟随系统代理", true);
+    await sim.setNativeOption("代理模式", 3);
+    expect((await bridge.pollInputs()).settings.proxyMode).toBe("system");
+    const invalid = await studio("proxy", { customProxyUrl: "socks5://127.0.0.1:1234", applyProxy: true });
+    expect(invalid.textsDrawn.join(" ")).toContain("请输入有效");
+    expect((await bridge.pollInputs()).settings.proxyMode).toBe("system");
+    const address = "https://example:private@proxy.test:7890";
+    await studio("proxy", { customProxyUrl: address });
+    await studio("chat", { language: 1 });
+    const edited = await studio("proxy", { applyProxy: true });
+    expect(edited.windowsDrawn).toContain("Capricorn-EX Studio###CapricornEXStudio");
+    expect(JSON.stringify(edited)).not.toContain("private");
+    expect((await bridge.pollInputs()).settings).toMatchObject({
+      language: "en", proxyMode: "custom", customProxyUrl: address
+    });
+    const native = await sim.getUiState();
+    expect(native.nativeSettingsOptions).toHaveLength(19);
+    expect(native.nativeSettingsOptions.find((option) => option.label === "Proxy Mode")?.value).toBe(3);
+    expect(native.nativeSettingsOptions.find((option) => option.label.startsWith("Follow System"))?.value).toBe(false);
+    await sim.setNativeOption("Proxy Mode", 2);
+    await sim.setNativeOption("Proxy Mode", 3);
+    expect((await bridge.pollInputs()).settings.proxyMode).toBe("custom");
+    await sim.setNativeOption("UI Language / 界面语言", 1);
+    expect((await sim.getUiState()).nativeSettingsOptions).toHaveLength(19);
+  });
+
+  it("holds a single pending prompt and never clears a later draft or persists the message in user settings", async () => {
+    await sim.init();
+    await sim.setOverlay(true);
+    const draft = async () => (await sim.evalModChunk('return require("modules/settings_ui").draftPrompt')).result;
+    await studio("chat", { textPrompt: "  留在草稿中  ", send: true });
+    expect(await draft()).toBe("  留在草稿中  ");
+    expect((await bridge.pollInputs()).settings.textPromptNonce).toBe(0);
+    await bridge.updateStudio({ live: "ready" });
+    await studio("chat", { enabled: false, send: true });
+    expect((await bridge.pollInputs()).settings.textPromptNonce).toBe(0);
+    await studio("chat", { enabled: true, textPrompt: "  ", enter: true });
+    expect((await bridge.pollInputs()).settings.textPromptNonce).toBe(0);
+    await studio("chat", { textPrompt: "  第一条  ", enter: true });
+    const first = (await bridge.pollInputs()).settings;
+    expect(first.textPrompt).toBe("第一条");
+    expect(first.textPromptNonce).toBeGreaterThan(0);
+    await studio("chat", { textPrompt: "下一条", send: true, proactiveChatter: 1 });
+    expect((await bridge.pollInputs()).settings.textPromptNonce).toBe(first.textPromptNonce);
+    expect(await readFile(path.join(sim.dataDir, "settings.json"), "utf8")).not.toContain("第一条");
+    await bridge.updateStudio({ textPromptAck: first.textPromptNonce, textPromptResult: "accepted" });
+    await studio("chat");
+    expect(await draft()).toBe("下一条");
+    await studio("chat", { send: true });
+    const second = (await bridge.pollInputs()).settings;
+    expect(second.textPromptNonce).toBeGreaterThan(first.textPromptNonce);
+    await bridge.updateStudio({ textPromptAck: second.textPromptNonce, textPromptResult: "accepted" });
+    await studio("chat");
+    expect(await draft()).toBe("");
+    expect((await bridge.pollInputs()).settings.textPrompt).toBe("");
+  });
+
+  it("provides all settings without Native Settings and never indicates PTT in text mode", async () => {
+    expect((await sim.evalModChunk("GetMod = function() return nil end")).ok).toBe(true);
+    expect((await sim.init()).nativeSettingsRegistered).toBe(false);
+    await sim.setOverlay(true);
+    await bridge.updateStudio({ live: "ready", audioEnabled: true });
+    await studio("chat", { language: 1, proactiveChatter: 0, enableLuaCodeMode: false });
+    await studio("audio", { pickupMode: 2, voice: 1, voiceCloneProfile: 4, relicVoiceDsp: false });
+    await studio("proxy", { followSystemProxy: true });
+    const hud = await studio("hud", {
+      hudAnchor: 3, hudScale: 1.28, hudOpacity: 0.73, allowSwarmEyes: false,
+      allowBlackwall: false, bilingualCaptions: false, preview_swarm_eyes: true
+    });
+    expect(hud.uiTrace.find((entry) => entry.label.includes("###preview_swarm_eyes"))?.disabled).toBe(true);
+    await sim.triggerInput("capricorn_ptt_hold", true);
+    expect((await bridge.pollInputs()).settings).toMatchObject({
+      language: "en", proactiveChatter: "off", enableLuaCodeMode: false, pickupMode: "text",
+      voice: "marin", voiceCloneProfile: "off", relicVoiceDsp: false, proxyMode: "system",
+      hudAnchor: "bottom_left", hudScale: 1.3, hudOpacity: 0.73, allowSwarmEyes: false,
+      allowBlackwall: false, bilingualCaptions: false, pttPressed: false
+    });
+    expect((await studio("hud")).textsDrawn[0]).toBe("CAPRI  //  Idle");
+    await studio("audio", { pickupMode: 0 });
+    await sim.triggerInput("capricorn_ptt_hold", true);
+    expect((await studio("hud")).textsDrawn[0]).toBe("CAPRI  //  Listening");
+    await studio("audio", { pickupMode: 1 });
+    expect((await bridge.pollInputs()).settings.pttPressed).toBe(false);
+    await sim.triggerHotkey("capricorn_toggle_hud");
+    expect((await studio("hud")).windowsDrawn).toEqual(["Capricorn-EX Studio###CapricornEXStudio"]);
   });
 
   it("keeps both transcript tails to the right of the avatar through 60 live layout changes", async () => {

@@ -44,6 +44,7 @@ local function readAll(path)
 end
 
 local function writeAll(path, content)
+    if not content then return false end
     local f = io.open(path, "w")
     if not f then
         return false

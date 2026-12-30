@@ -235,8 +235,12 @@ export class HeadlessCetSimulator {
       await this.patchWorld(initialPatch);
 
       if (this.options.autoInit !== false) {
-        await this.init();
-        await this.tick({ delta: 0.5, frames: 1 });
+        const init = await this.init();
+        const frame = await this.tick({ delta: 0.5, frames: 1 });
+        const error = [...init.logs, ...frame.logs].find((line) =>
+          line.includes("] Error:") || line.startsWith("[Capricorn-EX] HUD:")
+        );
+        if (error) throw new Error(error);
       }
     } catch (error) {
       await this.terminateChildProcess(false);

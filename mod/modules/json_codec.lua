@@ -8,7 +8,7 @@ function M.encode(value)
             return res
         end
     end
-    return "{}"
+    return nil
 end
 
 function M.decode(raw)

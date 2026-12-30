@@ -1,495 +1,499 @@
 local i18n = require("modules/i18n")
 
 local M = {
-    nativeSettings = nil,
     optionRefs = {},
     previewIndex = 0,
-    draftCustomProxy = "",
-    draftPrompt = ""
+    draftPrompt = "",
+    showProxy = false,
+    editingProxy = false
 }
 
 local ANIM_LIST = {
     "idle", "listening", "speaking", "thinking",
-    "playful", "teasing", "combat_high", "swarm_eyes",
-    "blackwall_breach"
-}
-local LANG_CODES = { "zh", "en" }
-local LANG_LABELS = { "简体中文", "English" }
-
-local PICKUP_CODES = { "ptt", "vad", "text" }
-local PICKUP_LABELS_ZH = { "按住说话 (PTT)", "自由麦 (VAD)", "仅文本对话" }
-local PICKUP_LABELS_EN = { "Push-to-Talk (PTT)", "Open Mic (VAD)", "Text Only" }
-
-local PROXY_CODES = { "direct", "system", "custom" }
-local PROXY_LABELS_ZH = { "直连 (默认不配代理)", "跟随系统代理", "自定义代理地址" }
-local PROXY_LABELS_EN = { "Direct (Default, No Proxy)", "Follow System Proxy", "Custom Proxy URL" }
-
-local ANCHOR_CODES = { "top_right", "top_left", "bottom_right", "bottom_left" }
-local ANCHOR_LABELS_ZH = { "右上角", "左上角", "右下角", "左下角" }
-local ANCHOR_LABELS_EN = { "Top Right", "Top Left", "Bottom Right", "Bottom Left" }
-
-local CHATTER_CODES = { "off", "low", "normal", "chatty" }
-local CHATTER_LABELS_ZH = { "关闭", "低频克制", "标准互动", "话痨摩羯" }
-local CHATTER_LABELS_EN = { "Off", "Low", "Normal", "Chatty Capri" }
-
-local VOICE_CODES = { "coral", "marin", "quartz", "pearl", "sage", "ash" }
-
-local CLONE_CODES = { "capri_zh", "capri_jp", "capri_en", "custom", "off" }
-local CLONE_LABELS_ZH = {
-    "摩羯·中配灵动少女 (默认)",
-    "摩羯·日版古贺葵风",
-    "摩羯·英版叛逆少女",
-    "自定义原版干声 (voices/)",
-    "关闭本地变声 (直出)"
-}
-local CLONE_LABELS_EN = {
-    "Capri · Mandarin Lively (Default)",
-    "Capri · JP Aoi Koga Style",
-    "Capri · EN Brittany Style",
-    "Custom Reference WAV (voices/)",
-    "Off (Raw GPT-Live)"
+    "playful", "teasing", "combat_high", "swarm_eyes", "blackwall_breach"
 }
 
-local function indexOf(list, target)
-    for idx, val in ipairs(list) do
-        if val == target then
-            return idx
+-- Keep the native page and the optional-dependency-free Studio on one set
+-- of defaults, ranges, choice codes and change handlers.
+local GROUPS = {
+    { path = "/capricorn_ex/core", title = "sub_core", options = {
+        { "enabled", "opt_enabled" }, { "language", "opt_lang" },
+        { "pickupMode", "opt_pickup" }, { "proactiveChatter", "opt_chatter" },
+        { "enableLuaCodeMode", "opt_lua_codemode" }
+    } },
+    { path = "/capricorn_ex/proxy", title = "sub_proxy", options = {
+        { "followSystemProxy", "opt_follow_sys_proxy" }, { "proxyMode", "opt_proxy_mode" }
+    } },
+    { path = "/capricorn_ex/hud", title = "sub_hud", options = {
+        { "hudVisible", "opt_hud_visible" }, { "hudAnchor", "opt_hud_anchor" },
+        { "hudScale", "opt_hud_scale" }, { "hudOpacity", "opt_hud_opacity" },
+        { "allowSwarmEyes", "opt_swarm_eyes" }, { "allowBlackwall", "opt_blackwall" }
+    } },
+    { path = "/capricorn_ex/memory", title = "sub_memory", options = {
+        { "voiceCloneProfile", "opt_voice_clone" }, { "relicVoiceDsp", "opt_relic_dsp" },
+        { "voice", "opt_voice" }, { "bilingualCaptions", "opt_bilingual" }
+    } }
+}
+
+local function choiceLabels(config, key)
+    return key == "voice" and config.choices.voice or i18n.t("choices_" .. key)
+end
+
+function M.syncOptionToNative(key, value)
+    local ns, ref = M.nativeSettings, M.optionRefs[key]
+    if not ns or not ref or M.synchronizing then return end
+    -- Native Settings invokes the option callback on changed programmatic values.
+    M.synchronizing = true
+    local ok = pcall(ns.setOption, ref, value)
+    M.synchronizing = false
+    if not ok then print("[Capricorn-EX] Native Settings sync failed: " .. key) end
+end
+
+local function setOption(config, hud, key, value)
+    if key == "followSystemProxy" then
+        key, value = "proxyMode", value and "system" or "direct"
+    end
+    if key == "proxyMode" then
+        M.editingProxy = false
+        M.showProxy = false
+        if value == "custom" and not config.validProxy(config.values.customProxyUrl) then
+            M.editingProxy = true
+            M.syncOptionToNative(key, config.index(key, config.values[key]))
+            return
         end
     end
-    return 1
+    config.values[key] = value
+    config.save()
+    if key == "language" then
+        M.setupNativeSettings(config, hud)
+        return
+    end
+    M.syncOptionToNative(key, config.choices[key] and config.index(key, value) or value)
+    if key == "proxyMode" then
+        M.syncOptionToNative("followSystemProxy", value == "system")
+    end
+end
+
+local function clearMemory(config)
+    if M.memoryStatus == "memory_wait" then return end
+    local now = os.time()
+    if not M.confirmUntil or now >= M.confirmUntil then
+        M.confirmUntil = now + 5
+        M.memoryStatus = "memory_confirm"
+        return
+    end
+    M.confirmUntil = nil
+    local values = config.values
+    values.clearMemoryNonce = math.max(config.nowMs(), values.clearMemoryNonce + 1)
+    config.save()
+    M.memoryStatus = "memory_wait"
+end
+
+local function nativeMemoryButton(config)
+    local ns = M.nativeSettings
+    if M.optionRefs.clearMemory then
+        if not ns.removeOption then return end
+        ns.removeOption(M.optionRefs.clearMemory)
+    end
+    local label = M.confirmUntil and "btn_confirm" or "btn_clear_mem"
+    if M.memoryStatus == "memory_done" then label = "btn_cleared" end
+    if M.memoryStatus == "memory_wait" then label = "btn_wait" end
+    M.optionRefs.clearMemory = ns.addButton("/capricorn_ex/memory",
+        i18n.t("opt_clear_mem"), i18n.t(M.memoryStatus or "opt_clear_mem_desc"),
+        i18n.t(label), 40, function()
+            clearMemory(config)
+            nativeMemoryButton(config)
+        end)
 end
 
 function M.setupNativeSettings(config, hud)
-    i18n.lang = config.values.language or "zh"
-    M.draftCustomProxy = config.values.customProxyUrl or ""
-
-    if not GetMod then
-        return false
-    end
-    local ns = GetMod("nativeSettings")
-    if not ns then
-        return false
+    i18n.lang = config.values.language
+    M.draftCustomProxy = M.draftCustomProxy or config.values.customProxyUrl
+    M.optionRefs, M.nativeSettings = {}, nil
+    local ns = GetMod and GetMod("nativeSettings")
+    if not ns then return false end
+    for _, name in ipairs({ "pathExists", "addTab", "addSubcategory", "removeSubcategory",
+        "addSwitch", "addRangeFloat", "addSelectorString", "addButton", "setOption" }) do
+        if type(ns[name]) ~= "function" then return false end
     end
     M.nativeSettings = ns
+    if not ns.pathExists("/capricorn_ex") then ns.addTab("/capricorn_ex", i18n.t("tab_title")) end
 
-    if ns.pathExists("/capricorn_ex") then
-        for _, sub in ipairs({ "core", "proxy", "hud", "memory" }) do
-            if ns.pathExists("/capricorn_ex/" .. sub) then
-                ns.removeSubcategory("/capricorn_ex/" .. sub)
+    for _, group in ipairs(GROUPS) do
+        if ns.pathExists(group.path) then ns.removeSubcategory(group.path) end
+        ns.addSubcategory(group.path, i18n.t(group.title))
+        for _, option in ipairs(group.options) do
+            local key, label = option[1], option[2]
+            local current, default = config.values[key], config.defaults[key]
+            if key == "followSystemProxy" then current, default = config.values.proxyMode == "system", false end
+            local choices, range = config.choices[key], config.ranges[key]
+            local function changed(value)
+                if M.synchronizing then return end
+                setOption(config, hud, key, choices and choices[value] or value)
+            end
+            local title, desc = i18n.t(label), i18n.t(label .. "_desc")
+            if choices then
+                local labels = choiceLabels(config, key)
+                if key == "proxyMode" and not config.validProxy(config.values.customProxyUrl) then
+                    labels = { labels[1], labels[2], i18n.t("proxy_setup") }
+                end
+                M.optionRefs[key] = ns.addSelectorString(group.path, title, desc, labels,
+                    config.index(key, current), config.index(key, default), changed)
+            elseif range then
+                M.optionRefs[key] = ns.addRangeFloat(group.path, title, desc,
+                    range.min, range.max, range.step, "%.2f", current, default, changed)
+            else
+                M.optionRefs[key] = ns.addSwitch(group.path, title, desc, current, default, changed)
             end
         end
-    else
-        ns.addTab("/capricorn_ex", i18n.t("tab_title"))
+        if group.title == "sub_hud" then
+            ns.addButton(group.path, i18n.t("opt_preview_anim"), i18n.t("opt_preview_anim_desc"),
+                i18n.t("btn_preview"), 45, function()
+                    repeat
+                        M.previewIndex = (M.previewIndex % #ANIM_LIST) + 1
+                    until hud.canPreview(ANIM_LIST[M.previewIndex], config.values)
+                    hud.triggerPreview(ANIM_LIST[M.previewIndex])
+                end)
+        end
     end
-
-    ns.addSubcategory("/capricorn_ex/core", i18n.t("sub_core"))
-    ns.addSubcategory("/capricorn_ex/proxy", i18n.t("sub_proxy"))
-    ns.addSubcategory("/capricorn_ex/hud", i18n.t("sub_hud"))
-    ns.addSubcategory("/capricorn_ex/memory", i18n.t("sub_memory"))
-
-    local isZh = (i18n.lang == "zh")
-
-    -- 1. Core & Voice Interaction
-    M.optionRefs.enabled = ns.addSwitch(
-        "/capricorn_ex/core",
-        i18n.t("opt_enabled"),
-        i18n.t("opt_enabled_desc"),
-        config.values.enabled,
-        true,
-        function(state)
-            config.values.enabled = state
-            config.save()
-        end
-    )
-
-    M.optionRefs.lang = ns.addSelectorString(
-        "/capricorn_ex/core",
-        i18n.t("opt_lang"),
-        i18n.t("opt_lang_desc"),
-        LANG_LABELS,
-        indexOf(LANG_CODES, config.values.language),
-        1,
-        function(idx)
-            config.values.language = LANG_CODES[idx] or "zh"
-            i18n.lang = config.values.language
-            config.save()
-            M.setupNativeSettings(config, hud)
-        end
-    )
-
-    M.optionRefs.pickup = ns.addSelectorString(
-        "/capricorn_ex/core",
-        i18n.t("opt_pickup"),
-        i18n.t("opt_pickup_desc"),
-        isZh and PICKUP_LABELS_ZH or PICKUP_LABELS_EN,
-        indexOf(PICKUP_CODES, config.values.pickupMode),
-        1,
-        function(idx)
-            config.values.pickupMode = PICKUP_CODES[idx] or "ptt"
-            config.save()
-        end
-    )
-
-    M.optionRefs.chatter = ns.addSelectorString(
-        "/capricorn_ex/core",
-        i18n.t("opt_chatter"),
-        i18n.t("opt_chatter_desc"),
-        isZh and CHATTER_LABELS_ZH or CHATTER_LABELS_EN,
-        indexOf(CHATTER_CODES, config.values.proactiveChatter),
-        3,
-        function(idx)
-            config.values.proactiveChatter = CHATTER_CODES[idx] or "normal"
-            config.save()
-        end
-    )
-
-    M.optionRefs.enableLuaCodeMode = ns.addSwitch(
-        "/capricorn_ex/core",
-        i18n.t("opt_lua_codemode"),
-        i18n.t("opt_lua_codemode_desc"),
-        config.values.enableLuaCodeMode,
-        true,
-        function(state)
-            config.values.enableLuaCodeMode = state
-            config.save()
-        end
-    )
-
-    -- 2. Network Proxy (Default: direct, One-Click Follow System Proxy)
-    M.optionRefs.followSystemProxy = ns.addSwitch(
-        "/capricorn_ex/proxy",
-        i18n.t("opt_follow_sys_proxy"),
-        i18n.t("opt_follow_sys_proxy_desc"),
-        config.values.proxyMode == "system",
-        false,
-        function(state)
-            config.values.proxyMode = state and "system" or "direct"
-            config.save()
-            if M.optionRefs.proxyMode and ns.setOption then
-                pcall(ns.setOption, M.optionRefs.proxyMode, indexOf(PROXY_CODES, config.values.proxyMode))
-            end
-        end
-    )
-
-    M.optionRefs.proxyMode = ns.addSelectorString(
-        "/capricorn_ex/proxy",
-        i18n.t("opt_proxy_mode"),
-        i18n.t("opt_proxy_mode_desc"),
-        isZh and PROXY_LABELS_ZH or PROXY_LABELS_EN,
-        indexOf(PROXY_CODES, config.values.proxyMode),
-        1,
-        function(idx)
-            config.values.proxyMode = PROXY_CODES[idx] or "direct"
-            config.save()
-            if M.optionRefs.followSystemProxy and ns.setOption then
-                pcall(ns.setOption, M.optionRefs.followSystemProxy, config.values.proxyMode == "system")
-            end
-        end
-    )
-
-    -- 3. Holo-Avatar & HUD
-    M.optionRefs.hudVisible = ns.addSwitch(
-        "/capricorn_ex/hud",
-        i18n.t("opt_hud_visible"),
-        i18n.t("opt_hud_visible_desc"),
-        config.values.hudVisible,
-        true,
-        function(state)
-            config.values.hudVisible = state
-            config.save()
-        end
-    )
-
-    M.optionRefs.hudAnchor = ns.addSelectorString(
-        "/capricorn_ex/hud",
-        i18n.t("opt_hud_anchor"),
-        i18n.t("opt_hud_anchor_desc"),
-        isZh and ANCHOR_LABELS_ZH or ANCHOR_LABELS_EN,
-        indexOf(ANCHOR_CODES, config.values.hudAnchor),
-        1,
-        function(idx)
-            config.values.hudAnchor = ANCHOR_CODES[idx] or "top_right"
-            config.save()
-        end
-    )
-
-    M.optionRefs.hudScale = ns.addRangeFloat(
-        "/capricorn_ex/hud",
-        i18n.t("opt_hud_scale"),
-        i18n.t("opt_hud_scale_desc"),
-        0.6,
-        1.6,
-        0.05,
-        "%.2f",
-        config.values.hudScale,
-        1.0,
-        function(val)
-            config.values.hudScale = val
-            config.save()
-        end
-    )
-
-    M.optionRefs.hudOpacity = ns.addRangeFloat(
-        "/capricorn_ex/hud",
-        i18n.t("opt_hud_opacity"),
-        i18n.t("opt_hud_opacity_desc"),
-        0.25,
-        1.0,
-        0.05,
-        "%.2f",
-        config.values.hudOpacity,
-        0.88,
-        function(val)
-            config.values.hudOpacity = val
-            config.save()
-        end
-    )
-
-    M.optionRefs.swarmEyes = ns.addSwitch(
-        "/capricorn_ex/hud",
-        i18n.t("opt_swarm_eyes"),
-        i18n.t("opt_swarm_eyes_desc"),
-        config.values.allowSwarmEyes,
-        true,
-        function(state)
-            config.values.allowSwarmEyes = state
-            config.save()
-        end
-    )
-
-    M.optionRefs.allowBlackwall = ns.addSwitch(
-        "/capricorn_ex/hud",
-        i18n.t("opt_blackwall"),
-        i18n.t("opt_blackwall_desc"),
-        config.values.allowBlackwall,
-        true,
-        function(state)
-            config.values.allowBlackwall = state
-            config.save()
-        end
-    )
-
-    ns.addButton(
-        "/capricorn_ex/hud",
-        i18n.t("opt_preview_anim"),
-        i18n.t("opt_preview_anim_desc"),
-        i18n.t("btn_preview"),
-        45,
-        function()
-            repeat
-                M.previewIndex = (M.previewIndex % #ANIM_LIST) + 1
-            until hud.canPreview(ANIM_LIST[M.previewIndex], config.values)
-            hud.triggerPreview(ANIM_LIST[M.previewIndex])
-        end
-    )
-
-    -- 4. Original Capri Voice Cloning, Biochip DSP & Memory
-    M.optionRefs.voiceClone = ns.addSelectorString(
-        "/capricorn_ex/memory",
-        i18n.t("opt_voice_clone"),
-        i18n.t("opt_voice_clone_desc"),
-        isZh and CLONE_LABELS_ZH or CLONE_LABELS_EN,
-        indexOf(CLONE_CODES, config.values.voiceCloneProfile),
-        1,
-        function(idx)
-            config.values.voiceCloneProfile = CLONE_CODES[idx] or "capri_zh"
-            config.save()
-        end
-    )
-
-    M.optionRefs.relicDsp = ns.addSwitch(
-        "/capricorn_ex/memory",
-        i18n.t("opt_relic_dsp"),
-        i18n.t("opt_relic_dsp_desc"),
-        config.values.relicVoiceDsp,
-        true,
-        function(state)
-            config.values.relicVoiceDsp = state
-            config.save()
-        end
-    )
-
-    M.optionRefs.voice = ns.addSelectorString(
-        "/capricorn_ex/memory",
-        i18n.t("opt_voice"),
-        i18n.t("opt_voice_desc"),
-        VOICE_CODES,
-        indexOf(VOICE_CODES, config.values.voice),
-        1,
-        function(idx)
-            config.values.voice = VOICE_CODES[idx] or "coral"
-            config.save()
-        end
-    )
-
-    M.optionRefs.bilingual = ns.addSwitch(
-        "/capricorn_ex/memory",
-        i18n.t("opt_bilingual"),
-        i18n.t("opt_bilingual_desc"),
-        config.values.bilingualCaptions,
-        true,
-        function(state)
-            config.values.bilingualCaptions = state
-            config.save()
-        end
-    )
-
-    ns.addButton(
-        "/capricorn_ex/memory",
-        i18n.t("opt_clear_mem"),
-        i18n.t("opt_clear_mem_desc"),
-        i18n.t("btn_clear_mem"),
-        45,
-        function()
-            config.values.clearMemoryNonce = (tonumber(config.values.clearMemoryNonce) or 0) + 1
-            config.save()
-        end
-    )
-
+    nativeMemoryButton(config)
     return true
 end
 
-function M.syncOptionToNative(refKey, val)
-    if M.nativeSettings and M.nativeSettings.setOption and M.optionRefs[refKey] then
-        pcall(M.nativeSettings.setOption, M.optionRefs[refKey], val)
+function M.update(config, host)
+    local now = os.time()
+    local previous = M.memoryStatus
+    if M.confirmUntil and now >= M.confirmUntil then
+        M.confirmUntil, M.memoryStatus = nil, nil
+    elseif M.memoryStatus == "memory_wait" and host.hostOnline
+        and host.studio.clearMemoryAck == config.values.clearMemoryNonce then
+        M.memoryStatus, M.doneUntil = "memory_done", now + 5
+    elseif M.memoryStatus == "memory_done" and now >= M.doneUntil then
+        M.memoryStatus = nil
+    end
+    if previous ~= M.memoryStatus and M.nativeSettings then nativeMemoryButton(config) end
+
+    if not M.pending then return end
+    local received = host.hostOnline and host.studio.textPromptAck == M.pending.nonce
+    if not received and host.hostOnline and config.values.enabled and now < M.pending.deadline then return end
+    M.sendStatus = received and host.studio.textPromptResult or "failed"
+    if M.sendStatus == "accepted" and M.draftPrompt == M.pending.draft then M.draftPrompt = "" end
+    M.pending = nil
+    config.values.textPrompt = ""
+    config.syncToIpc()
+end
+
+local function sendPrompt(config)
+    local values = config.values
+    values.textPrompt = M.draftPrompt:match("^%s*(.-)%s*$")
+    values.textPromptNonce = math.max(config.nowMs(), values.textPromptNonce + 1)
+    if not config.syncToIpc() then
+        values.textPrompt = ""
+        M.sendStatus = "failed"
+        return
+    end
+    M.pending = { nonce = values.textPromptNonce, draft = M.draftPrompt, deadline = os.time() + 30 }
+    M.sendStatus = "busy"
+end
+
+local function section(key)
+    ImGui.Spacing()
+    ImGui.TextColored(0.32, 0.91, 0.93, 1, i18n.t("group_" .. key))
+end
+
+local function note(key, warning)
+    if warning then
+        ImGui.PushStyleColor(ImGuiCol.Text, 1, 0.74, 0.42, 1)
+    else
+        ImGui.PushStyleColor(ImGuiCol.Text, 0.71, 0.76, 0.85, 1)
+    end
+    ImGui.TextWrapped(i18n.t(key))
+    ImGui.PopStyleColor(1)
+end
+
+local function primaryButton(label, width)
+    ImGui.PushStyleColor(ImGuiCol.Button, 0.34, 0.88, 0.88, 1)
+    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, 0.53, 0.96, 0.96, 1)
+    ImGui.PushStyleColor(ImGuiCol.ButtonActive, 0.25, 0.76, 0.79, 1)
+    ImGui.PushStyleColor(ImGuiCol.Text, 0.04, 0.07, 0.11, 1)
+    local pressed = ImGui.Button(label, width, ImGui.GetFrameHeight())
+    ImGui.PopStyleColor(4)
+    return pressed
+end
+
+local function drawOption(config, hud, key)
+    local choices, range = config.choices[key], config.ranges[key]
+    local current = config.values[key]
+    if key == "followSystemProxy" then current = config.values.proxyMode == "system" end
+    if key == "proxyMode" and M.editingProxy then current = "custom" end
+    local label = i18n.t("label_" .. key)
+    local id = "###" .. key
+    local available = ImGui.GetContentRegionAvail()
+    if not choices and not range then
+        local wrap = ImGui.CalcTextSize(label) + ImGui.GetFrameHeight() + 8 > available
+        local value, changed = ImGui.Checkbox((wrap and "" or label) .. id, current)
+        if wrap then
+            ImGui.SameLine()
+            ImGui.TextWrapped(label)
+        end
+        if changed then setOption(config, hud, key, value) end
+        return
+    end
+
+    local column = math.floor(available * 0.43)
+    local inline = ImGui.CalcTextSize(label) + 10 <= column
+    local labels = choices and choiceLabels(config, key)
+    if choices then
+        local longest = 0
+        for _, choice in ipairs(labels) do longest = math.max(longest, ImGui.CalcTextSize(choice)) end
+        inline = inline and longest + ImGui.GetFrameHeight() + 20 <= available - column
+    end
+    local start = ImGui.GetCursorPosX()
+    if inline then ImGui.AlignTextToFramePadding() end
+    ImGui.Text(label)
+    if inline then ImGui.SameLine(start + column) end
+    ImGui.SetNextItemWidth(inline and (available - column) or available)
+    if choices then
+        local index, changed = ImGui.Combo(id, config.index(key, current) - 1, labels, #labels)
+        if not changed then return end
+        if key == "proxyMode" and choices[index + 1] == "custom" then
+            M.editingProxy = true
+            return
+        end
+        setOption(config, hud, key, choices[index + 1])
+        return
+    end
+    local value, changed = ImGui.SliderFloat(id, current, range.min, range.max, "%.2f")
+    if changed then
+        local rounded = range.min + math.floor((value - range.min) / range.step + 0.5) * range.step
+        setOption(config, hud, key, math.min(range.max, math.max(range.min, rounded)))
     end
 end
 
-function M.drawStudioWindow(config, hud, hostState)
-    ImGui.SetNextWindowSize(480, 540, ImGuiCond.FirstUseEver)
-    local shouldDraw = ImGui.Begin("Capricorn-EX Studio (摩羯控制台)")
-    if shouldDraw then
-        local online = hostState and hostState.hostOnline
-        if online then
-            ImGui.TextColored(0.22, 0.95, 0.62, 1.0, "● Host 已连接 | 代理通道: " .. tostring(hostState.proxySummary or "DIRECT"))
-        else
-            ImGui.TextColored(1.0, 0.35, 0.35, 1.0, "○ Host 未连接 (请运行 Capricorn-EX Host)")
-        end
+local function drawChat(config, hud, host)
+    section("chat")
+    local available = ImGui.GetContentRegionAvail()
+    local sendWidth = ImGui.CalcTextSize(i18n.t("btn_send")) + 34
+    local inline = available - sendWidth > 11 * ImGui.GetTextLineHeight()
+    ImGui.SetNextItemWidth(inline and (available - sendWidth - 8) or available)
+    local draft, enter = ImGui.InputTextWithHint("###textPrompt", i18n.t("prompt_hint"),
+        M.draftPrompt, 513, ImGuiInputTextFlags.EnterReturnsTrue)
+    if draft ~= M.draftPrompt and not M.pending then M.sendStatus = nil end
+    M.draftPrompt = draft
+    if inline then ImGui.SameLine(0, 8) end
+    local ready = host.hostOnline and config.values.enabled and not M.pending and draft:find("%S") ~= nil
+    ImGui.BeginDisabled(not ready)
+    local clicked = primaryButton(i18n.t("btn_send") .. "###send", inline and sendWidth or available)
+    ImGui.EndDisabled()
+    if ready and (clicked or enter) then sendPrompt(config) end
+    if M.sendStatus then
+        note("hint_" .. M.sendStatus, M.sendStatus == "failed" or M.sendStatus == "unavailable")
+    end
 
-        ImGui.Separator()
+    section("behaviour")
+    drawOption(config, hud, "language")
+    drawOption(config, hud, "proactiveChatter")
+    drawOption(config, hud, "enableLuaCodeMode")
 
-        if ImGui.BeginTabBar("CapricornStudioTabs") then
-            if ImGui.BeginTabItem("代理与摩羯声纹") then
-                local enabledVal, enabledChanged = ImGui.Checkbox("启用摩羯芯片同步", config.values.enabled)
-                if enabledChanged then
-                    config.values.enabled = enabledVal
-                    config.save()
-                    M.syncOptionToNative("enabled", enabledVal)
-                end
-
-                local cloneIdx = indexOf(CLONE_CODES, config.values.voiceCloneProfile) - 1
-                local nextCloneIdx, cloneClicked = ImGui.Combo("摩羯本地声纹克隆", cloneIdx, CLONE_LABELS_ZH, #CLONE_LABELS_ZH)
-                if cloneClicked then
-                    config.values.voiceCloneProfile = CLONE_CODES[nextCloneIdx + 1] or "capri_zh"
-                    config.save()
-                    M.syncOptionToNative("voiceClone", nextCloneIdx + 1)
-                end
-
-                local dspVal, dspChanged = ImGui.Checkbox("启用芯片脑内共鸣与九态黑墙音效 (Relic DSP)", config.values.relicVoiceDsp)
-                if dspChanged then
-                    config.values.relicVoiceDsp = dspVal
-                    config.save()
-                    M.syncOptionToNative("relicDsp", dspVal)
-                end
-
-                local luaModeVal, luaModeChanged = ImGui.Checkbox("启用语音 CET Lua Code Mode 沙箱", config.values.enableLuaCodeMode)
-                if luaModeChanged then
-                    config.values.enableLuaCodeMode = luaModeVal
-                    config.save()
-                    M.syncOptionToNative("enableLuaCodeMode", luaModeVal)
-                end
-
-                local followSys = (config.values.proxyMode == "system")
-                local newFollow, followChanged = ImGui.Checkbox("一键跟随系统代理 (推荐开启代理时勾选)", followSys)
-                if followChanged then
-                    config.values.proxyMode = newFollow and "system" or "direct"
-                    config.save()
-                    M.syncOptionToNative("followSystemProxy", newFollow)
-                    M.syncOptionToNative("proxyMode", indexOf(PROXY_CODES, config.values.proxyMode))
-                end
-
-                local proxyIdx = indexOf(PROXY_CODES, config.values.proxyMode) - 1
-                local nextProxyIdx, proxyClicked = ImGui.Combo("代理模式", proxyIdx, PROXY_LABELS_ZH, #PROXY_LABELS_ZH)
-                if proxyClicked then
-                    config.values.proxyMode = PROXY_CODES[nextProxyIdx + 1] or "direct"
-                    config.save()
-                    M.syncOptionToNative("proxyMode", nextProxyIdx + 1)
-                    M.syncOptionToNative("followSystemProxy", config.values.proxyMode == "system")
-                end
-
-                if config.values.proxyMode == "custom" then
-                    local nextUrl, urlChanged = ImGui.InputTextWithHint("自定义代理", "http://127.0.0.1:7890", M.draftCustomProxy, 256)
-                    if urlChanged then
-                        M.draftCustomProxy = nextUrl
-                    end
-                    if ImGui.Button("保存并热应用自定义代理") then
-                        config.values.customProxyUrl = M.draftCustomProxy
-                        config.save()
-                    end
-                end
-
-                ImGui.Spacing()
-                local nextPrompt, promptChanged = ImGui.InputTextWithHint("##TextToCapri", "直接给摩羯发脑内文本指令...", M.draftPrompt, 512)
-                if promptChanged then
-                    M.draftPrompt = nextPrompt
-                end
-                ImGui.SameLine()
-                if ImGui.Button("发送") and M.draftPrompt ~= "" then
-                    config.values.textPrompt = M.draftPrompt
-                    config.values.textPromptNonce = (tonumber(config.values.textPromptNonce) or 0) + 1
-                    config.save()
-                    M.draftPrompt = ""
-                end
-
-                ImGui.EndTabItem()
-            end
-
-            if ImGui.BeginTabItem("摩羯全息动画工作台") then
-                local visVal, visChanged = ImGui.Checkbox("显示游戏内 HUD 浮层", config.values.hudVisible)
-                if visChanged then
-                    config.values.hudVisible = visVal
-                    config.save()
-                    M.syncOptionToNative("hudVisible", visVal)
-                end
-
-                local swarmVal, swarmChanged = ImGui.Checkbox("允许第 4 集「多眼真身」故障闪现", config.values.allowSwarmEyes)
-                if swarmChanged then
-                    config.values.allowSwarmEyes = swarmVal
-                    config.save()
-                    M.syncOptionToNative("swarmEyes", swarmVal)
-                end
-
-                local bwVal, bwChanged = ImGui.Checkbox("允许黑墙协议与侵蚀投影", config.values.allowBlackwall)
-                if bwChanged then
-                    config.values.allowBlackwall = bwVal
-                    config.save()
-                    M.syncOptionToNative("allowBlackwall", bwVal)
-                end
-
-                local nextScale, scaleUsed = ImGui.SliderFloat("HUD 缩放", config.values.hudScale, 0.6, 1.6, "%.2f")
-                if scaleUsed then
-                    config.values.hudScale = nextScale
-                    config.save()
-                    M.syncOptionToNative("hudScale", nextScale)
-                end
-
-                ImGui.Text("点击实时预览 9 种程序化动画状态：")
-                for i, stateName in ipairs(ANIM_LIST) do
-                    if ImGui.Button(stateName, 102, 26) then
-                        hud.triggerPreview(stateName)
-                    end
-                    if i % 4 ~= 0 and i < #ANIM_LIST then
-                        ImGui.SameLine()
-                    end
-                end
-
-                ImGui.EndTabItem()
-            end
-
-            ImGui.EndTabBar()
+    ImGui.Spacing()
+    ImGui.Separator()
+    section("memory")
+    note(M.memoryStatus or "memory_detail", M.confirmUntil ~= nil)
+    local confirming = M.confirmUntil ~= nil
+    local buttonText = i18n.t(confirming and "btn_confirm" or "memory_action")
+    ImGui.BeginDisabled(M.memoryStatus == "memory_wait")
+    ImGui.PushStyleColor(ImGuiCol.Text, 1, 0.52, 0.59, 1)
+    local clear = ImGui.Button(buttonText .. "###clearMemory")
+    ImGui.PopStyleColor(1)
+    ImGui.EndDisabled()
+    if clear then
+        clearMemory(config)
+        if M.nativeSettings then nativeMemoryButton(config) end
+    end
+    if confirming then
+        if ImGui.CalcTextSize(buttonText .. i18n.t("btn_cancel")) + 48 < available then ImGui.SameLine() end
+        if ImGui.Button(i18n.t("btn_cancel") .. "###cancelClear") then
+            M.confirmUntil, M.memoryStatus = nil, nil
+            if M.nativeSettings then nativeMemoryButton(config) end
         end
     end
+end
+
+local function drawAudio(config, hud, host)
+    section("mic")
+    drawOption(config, hud, "pickupMode")
+    note("hint_" .. config.values.pickupMode)
+    if host.hostOnline and not host.studio.audioEnabled then note("hint_audio_off", true) end
+    section("voice")
+    drawOption(config, hud, "voice")
+    drawOption(config, hud, "voiceCloneProfile")
+    if config.values.voiceCloneProfile == "custom" then note("hint_custom_voice") end
+    drawOption(config, hud, "relicVoiceDsp")
+end
+
+local function drawHud(config, hud)
+    section("hud")
+    drawOption(config, hud, "hudVisible")
+    drawOption(config, hud, "bilingualCaptions")
+    drawOption(config, hud, "hudAnchor")
+    drawOption(config, hud, "hudScale")
+    drawOption(config, hud, "hudOpacity")
+    drawOption(config, hud, "allowSwarmEyes")
+    drawOption(config, hud, "allowBlackwall")
+    section("preview")
+    local available = ImGui.GetContentRegionAvail()
+    local widest = 0
+    for _, state in ipairs(ANIM_LIST) do
+        widest = math.max(widest, ImGui.CalcTextSize(i18n.t("anim_" .. state)))
+    end
+    local columns = math.max(1, math.min(3, math.floor((available + 8) / (widest + 32))))
+    local width = math.floor((available - 8 * (columns - 1)) / columns)
+    for index, state in ipairs(ANIM_LIST) do
+        if (index - 1) % columns ~= 0 then ImGui.SameLine(0, 8) end
+        local active = hud.previewState == state and (not hud.previewUntilTime or ImGui.GetTime() < hud.previewUntilTime)
+        if active then ImGui.PushStyleColor(ImGuiCol.Button, 0.58, 0.15, 0.28, 1) end
+        ImGui.BeginDisabled(not hud.canPreview(state, config.values))
+        if ImGui.Button(i18n.t("anim_" .. state) .. "###preview_" .. state, width, ImGui.GetFrameHeight() + 3) then
+            hud.triggerPreview(state)
+        end
+        ImGui.EndDisabled()
+        if active then ImGui.PopStyleColor(1) end
+    end
+    note("hint_preview")
+end
+
+local function drawProxy(config, hud, host)
+    section("network")
+    drawOption(config, hud, "followSystemProxy")
+    drawOption(config, hud, "proxyMode")
+    if host.studio.proxyRejected then note("proxy_rejected", true) end
+    if not M.editingProxy and config.values.proxyMode ~= "custom" then return end
+
+    local available = ImGui.GetContentRegionAvail()
+    ImGui.Text(i18n.t("label_proxy_url"))
+    ImGui.SetNextItemWidth(available)
+    M.draftCustomProxy = ImGui.InputTextWithHint("###customProxyUrl", "http://127.0.0.1:7890",
+        M.draftCustomProxy, 257, M.showProxy and 0 or ImGuiInputTextFlags.Password)
+    M.showProxy = ImGui.Checkbox(i18n.t("btn_show") .. "###showProxy", M.showProxy)
+    if M.draftCustomProxy:find("@", 1, true) then
+        note("hint_proxy_storage", true)
+    end
+    local url = M.draftCustomProxy:match("^%s*(.-)%s*$")
+    local valid = config.validProxy(url)
+    if url ~= "" and not valid then note("proxy_invalid", true) end
+    local apply, cancel = i18n.t("btn_apply"), i18n.t("btn_cancel")
+    ImGui.BeginDisabled(not valid)
+    local clicked = primaryButton(apply .. "###applyProxy", ImGui.CalcTextSize(apply) + 32)
+    ImGui.EndDisabled()
+    if clicked and valid then
+        local first = config.values.customProxyUrl == ""
+        config.values.customProxyUrl, M.draftCustomProxy = url, url
+        setOption(config, hud, "proxyMode", "custom")
+        if first and M.nativeSettings then M.setupNativeSettings(config, hud) end
+    end
+    if ImGui.CalcTextSize(apply .. cancel) + 64 < available then ImGui.SameLine() end
+    if ImGui.Button(cancel .. "###cancelProxy") then
+        M.editingProxy, M.showProxy = false, false
+        M.draftCustomProxy = config.values.customProxyUrl
+    end
+    note("hint_proxy")
+end
+
+local TABS = {
+    { id = "chat", draw = drawChat }, { id = "audio", draw = drawAudio },
+    { id = "hud", draw = drawHud }, { id = "proxy", draw = drawProxy }
+}
+
+local COLORS = {
+    { "WindowBg", 0.052, 0.055, 0.095, 0.98 },
+    { "TitleBg", 0.1, 0.095, 0.16 }, { "TitleBgActive", 0.19, 0.09, 0.15 },
+    { "Text", 0.96, 0.96, 1 }, { "Border", 0.46, 0.23, 0.33 },
+    { "Separator", 0.24, 0.25, 0.35 }, { "FrameBg", 0.13, 0.15, 0.22 },
+    { "FrameBgHovered", 0.2, 0.24, 0.32 }, { "FrameBgActive", 0.23, 0.32, 0.4 },
+    { "Button", 0.17, 0.19, 0.27 }, { "ButtonHovered", 0.26, 0.31, 0.41 },
+    { "ButtonActive", 0.27, 0.41, 0.47 }, { "CheckMark", 0.35, 0.93, 0.91 },
+    { "SliderGrab", 0.12, 0.45, 0.5 }, { "SliderGrabActive", 0.13, 0.55, 0.59 },
+    { "Tab", 0.12, 0.13, 0.2 }, { "TabHovered", 0.44, 0.18, 0.28 },
+    { "TabSelected", 0.57, 0.13, 0.25 },
+    { "Header", 0.5, 0.15, 0.25 }, { "HeaderHovered", 0.39, 0.22, 0.32 },
+    { "HeaderActive", 0.55, 0.18, 0.27 }
+}
+
+function M.drawStudioWindow(config, hud, host)
+    local screenW, screenH = GetDisplayResolution()
+    if screenW <= 0 or screenH <= 0 then return end
+    local line = ImGui.GetTextLineHeight()
+    local width, height = math.max(472, line * 26), math.max(556, line * 33)
+    ImGui.SetNextWindowSizeConstraints(math.min(screenW, 300), math.min(screenH, 220), screenW, screenH)
+    ImGui.SetNextWindowSize(math.min(screenW, width), math.min(screenH, height), ImGuiCond.FirstUseEver)
+    ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, 16, 14)
+    ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, 9, 5)
+    ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, 8, 8)
+    ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 8)
+    ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 4)
+    ImGui.PushStyleVar(ImGuiStyleVar.TabRounding, 4)
+    for _, color in ipairs(COLORS) do
+        ImGui.PushStyleColor(ImGuiCol[color[1]], color[2], color[3], color[4], color[5] or 1)
+    end
+
+    if ImGui.Begin(i18n.t("studio_title") .. "###CapricornEXStudio") then
+        local available = ImGui.GetContentRegionAvail()
+        local badge = i18n.connection(host)
+        local toggleW = ImGui.CalcTextSize(i18n.t("label_enabled")) + ImGui.GetFrameHeight() + 12
+        local start = ImGui.GetCursorPosX()
+        local inline = ImGui.CalcTextSize(badge) + toggleW + 12 <= available
+        if inline then ImGui.AlignTextToFramePadding() end
+        local warning = not host.hostOnline or host.studio.live == "error"
+        if warning then
+            ImGui.PushStyleColor(ImGuiCol.Text, 1, 0.74, 0.42, 1)
+        else
+            ImGui.PushStyleColor(ImGuiCol.Text, 0.34, 0.93, 0.9, 1)
+        end
+        ImGui.TextWrapped(badge)
+        ImGui.PopStyleColor(1)
+        if inline then ImGui.SameLine(start + available - toggleW) end
+        drawOption(config, hud, "enabled")
+        if not config.values.enabled then
+            note("hint_disabled")
+        elseif not host.hostOnline then
+            note("hud_offline")
+        elseif host.studio.live == "unavailable" then
+            note("hint_local")
+        end
+        if config.saveFailed or config.syncFailed or config.loadFailed then
+            note(config.syncFailed and "sync_error" or config.saveFailed and "save_error" or "load_error", true)
+            if ImGui.Button(i18n.t("btn_retry") .. "###retrySave") then config.save() end
+        end
+
+        ImGui.Spacing()
+        local titles, required = {}, 0
+        for index, tab in ipairs(TABS) do
+            titles[index] = i18n.t("tab_" .. tab.id)
+            required = required + ImGui.CalcTextSize(titles[index]) + 24
+        end
+        if required > available then
+            ImGui.SetNextItemWidth(available)
+            local page = ImGui.Combo("###studioPage", (M.currentTab or 1) - 1, titles, #titles)
+            M.currentTab, M.compact = page + 1, true
+            TABS[M.currentTab].draw(config, hud, host)
+        elseif ImGui.BeginTabBar("CapricornStudioTabs") then
+            local selected = M.compact and M.currentTab
+            M.compact = false
+            for index, tab in ipairs(TABS) do
+                local flags = selected == index and ImGuiTabItemFlags.SetSelected or 0
+                if ImGui.BeginTabItem(titles[index] .. "###" .. tab.id, flags) then
+                    M.currentTab = index
+                    tab.draw(config, hud, host)
+                    ImGui.EndTabItem()
+                end
+            end
+            ImGui.EndTabBar()
+        end
+        if M.currentTab ~= 4 then M.showProxy = false end
+    end
     ImGui.End()
+    ImGui.PopStyleColor(#COLORS)
+    ImGui.PopStyleVar(6)
 end
 
 return M

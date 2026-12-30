@@ -38,6 +38,7 @@ end)
 
 registerForEvent("onOverlayClose", function()
     CapricornEX.overlayOpen = false
+    settingsUi.showProxy = false
 end)
 
 registerForEvent("onUpdate", function(delta)
@@ -45,6 +46,7 @@ registerForEvent("onUpdate", function(delta)
     if CapricornEX.ipcTimer >= 0.05 then
         CapricornEX.ipcTimer = 0.0
         ipc.pollAndExecute(actions.execute, config.values.enabled)
+        settingsUi.update(config, ipc.hostState)
     end
 
     if not config.values.enabled then return end
