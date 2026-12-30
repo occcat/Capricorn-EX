@@ -485,7 +485,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
             : "黑墙网关脉冲未能成功释放。";
         } else if (
           res.ok &&
-          res.data.queued !== true &&
+          res.data.simulated !== true &&
           typeof rawEliminated === "number" &&
           !worldFact.includes(String(eliminatedCount))
         ) {
@@ -593,7 +593,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
           };
         }
 
-        if (res.data.queued === true) {
+        if (res.data.simulated === true) {
           return {
             ok: true,
             worldFact: res.worldFact,

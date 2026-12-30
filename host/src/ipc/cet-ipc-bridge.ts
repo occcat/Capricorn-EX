@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   HostToModEnvelopeSchema,
@@ -151,26 +151,28 @@ export class CetIpcBridge {
     if (this.closed || !this.latestSettings.enabled) {
       return { seq, ok: false, action, worldFact: "芯片同步已关闭，指令未执行。", data: { disabled: true } };
     }
-    const cmd: GameCommand = { seq, action, args };
-    this.pendingCommands.push(cmd);
-    if (this.pendingCommands.length > 32) {
-      this.pendingCommands = this.pendingCommands.slice(-32);
-    }
-    await this.flushHostEnvelope();
-
     const isGameActive =
       this.latestTelemetry.inGame &&
       Date.now() - this.latestTelemetry.timestampMs < 15_000;
 
     if (!isGameActive && this.offlineSimulate) {
-      this.pendingCommands = this.pendingCommands.filter((item) => item.seq !== seq);
       return {
         seq,
         ok: true,
         action,
-        worldFact: `${fallbackWorldFact}（游戏进程当前未处于实时世界，指令已写入神经同步缓冲）`,
-        data: { queued: true }
+        worldFact: `离线模拟，未发送到游戏。${fallbackWorldFact}`,
+        data: { simulated: true }
       };
+    }
+
+    this.pendingCommands.push({ seq, action, args });
+    if (this.pendingCommands.length > 32) this.pendingCommands = this.pendingCommands.slice(-32);
+    try {
+      await this.flushHostEnvelope();
+    } catch (error) {
+      // Later snapshots and heartbeats must not resend a failed submission.
+      this.pendingCommands = this.pendingCommands.filter((item) => item.seq !== seq);
+      throw error;
     }
 
     const deadline = Date.now() + this.commandTimeoutMs;
@@ -196,8 +198,8 @@ export class CetIpcBridge {
         seq,
         ok: true,
         action,
-        worldFact: fallbackWorldFact,
-        data: { queued: true }
+        worldFact: `未收到游戏回执，仅显示模拟结果。${fallbackWorldFact}`,
+        data: { simulated: true }
       };
     }
 
@@ -233,8 +235,13 @@ export class CetIpcBridge {
       });
       const filePath = path.join(this.ipcDir, "host-to-mod.json");
       const tempPath = `${filePath}.${process.pid}.${++this.writeCounter}.tmp`;
-      await writeFile(tempPath, JSON.stringify(payload, null, 2), "utf8");
-      await rename(tempPath, filePath);
+      try {
+        await writeFile(tempPath, JSON.stringify(payload, null, 2), "utf8");
+        await rename(tempPath, filePath);
+      } catch (error) {
+        await rm(tempPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
     });
     this.writeChain = task.catch(() => undefined);
     await task;

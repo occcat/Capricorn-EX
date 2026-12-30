@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
@@ -97,6 +97,42 @@ describe("Host and Studio feedback over real CET files", () => {
     expect((await h.snapshot()).commands).toEqual([]);
     await h.poll();
     expect((await h.sim.getWorld()).eddies).toBe(before);
+  });
+
+  it("never publishes simulated commands or resends a failed dispatch on a later HUD update", async () => {
+    const h = await setup();
+    const simulated = new CetIpcBridge({ ipcDir: h.sim.ipcDir, offlineSimulate: true });
+    cleanup.push(() => simulated.close());
+    const before = (await h.sim.getWorld()).eddies;
+    await simulated.updateHud({ animation: "idle" });
+    const result = await simulated.dispatchAction("add_eddies", { amount: 125 }, "离线演示");
+    expect(result.data).toEqual({ simulated: true });
+    expect(result.worldFact).toContain("未发送到游戏");
+    expect((await h.snapshot()).commands).toEqual([]);
+    await rm(h.filename);
+    // Refuse the atomic rename once, then make the destination writable again.
+    await mkdir(h.filename);
+    await expect(h.bridge.dispatchAction("add_eddies", { amount: 200 }, "")).rejects.toThrow();
+    await rm(h.filename, { recursive: true });
+    await h.bridge.updateHud({ animation: "thinking" });
+    expect((await h.snapshot()).commands).toEqual([]);
+    await h.poll();
+    expect((await h.sim.getWorld()).eddies).toBe(before);
+  });
+
+  it("resumes above a persisted acknowledgement even after a clock rollback", async () => {
+    const h = await setup();
+    const ackSeq = Date.now() + 60_000;
+    const before = (await h.sim.getWorld()).eddies;
+    await writeFile(path.join(h.sim.ipcDir, "mod-ack.json"), JSON.stringify({ ackSeq }));
+    await h.bridge.pollInputs();
+    const pending = h.bridge.dispatchAction("add_eddies", { amount: 125 }, "");
+    await vi.waitFor(async () => expect((await h.snapshot()).commands[0]?.seq).toBe(ackSeq + 1));
+    await h.poll();
+    await expect(pending).resolves.toMatchObject({ ok: true, seq: ackSeq + 1 });
+    expect((await h.snapshot()).commands).toEqual([]);
+    await h.poll();
+    expect((await h.sim.getWorld()).eddies).toBe(before + 125);
   });
 
   async function loopback(sim: HeadlessCetSimulator) {
