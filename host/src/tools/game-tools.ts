@@ -541,6 +541,13 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
             ? args.intentSummary.trim()
             : undefined;
 
+        if (!bridge.settings.allowBlackwall && /\bcapri\s*[.:]\s*blackwall\b|HauntedBlackwallForceKill/i.test(code)) {
+          return {
+            ok: false,
+            worldFact: "宿主已在摩羯设置面板中锁闭黑墙网关协议，禁止释放黑墙侵蚀效果。",
+            details: { blockedBySettings: true, setting: "allowBlackwall", recoveryHint: "宿主已在设置面板中关闭黑墙协议开关（allowBlackwall = false），严禁通过 Lua 脚本绕过开关调用 capri.blackwall 或施加 BaseStatusEffect.HauntedBlackwallForceKill；请改用 capri.collapse / capri.blind / capri.electrocute 等非黑墙手段压制敌人，或直接以摩羯口吻向宿主说明黑墙网关当前已被锁闭。" }
+          };
+        }
         const fw = inspectAndInstrumentLuaCode(code);
         if (!fw.allowed || fw.instrumentedCode === undefined) {
           return {
@@ -647,8 +654,8 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
       execute: async (_toolCallId, params) => {
         const outcome = await spec.handler((params ?? {}) as Record<string, unknown>);
         return {
-          content: [{ type: "text", text: outcome.worldFact }],
-          details: outcome.details
+          content: [{ type: "text", text: [outcome.worldFact, outcome.details.recoveryHint].filter(Boolean).join(" ") }],
+          details: { ...outcome.details, ok: outcome.ok }
         };
       }
     });

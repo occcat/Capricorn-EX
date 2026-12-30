@@ -6,14 +6,49 @@ import { PiGameAgent } from "../src/agent/pi-game-agent.js";
 import { OpenAiDecisionRouter } from "../src/decisions/openai-decisions.js";
 import { CetIpcBridge } from "../src/ipc/cet-ipc-bridge.js";
 import { CyberpunkGameMcpServer } from "../src/mcp/game-mcp-server.js";
+import { createReadSkillToolDescriptor } from "../src/tools/tactical-manuals.js";
 import { HostToModEnvelopeSchema } from "../src/schema/contracts.js";
 import {
   FORBIDDEN_HOST_SYSTEM_TOOLS,
   SecurityIsolationError,
+  createCyberpunkGameTools,
   assertZeroHostSystemTools
 } from "../src/tools/game-tools.js";
 
 describe("Zero Host System Tools Security Isolation & PiGameAgent", () => {
+  it("limits shared tactical manuals to the two packaged game resources", async () => {
+    const tool = createReadSkillToolDescriptor();
+    expect((await tool.invoke({ skill: "../SOUL.md" })).ok).toBe(false);
+    const result = await tool.invoke({ skill: "all" });
+    expect(result.ok).toBe(true);
+    expect(result.details.uris).toHaveLength(2);
+    expect(result.worldFact).toContain("capri.");
+  });
+
+  it("rejects disabled protocols identically via Pi game descriptors and MCP", async () => {
+    const ipcDir = await mkdtemp(path.join(os.tmpdir(), "capricorn-switches-"));
+    const bridge = new CetIpcBridge({ ipcDir, offlineSimulate: true });
+    try {
+      const name = "cp2077_lua_codemode";
+      const descriptor = createCyberpunkGameTools(bridge).find(tool => tool.name === name)!;
+      const server = new CyberpunkGameMcpServer(bridge, { profile: "optimized" });
+      for (const enableLuaCodeMode of [true, false]) {
+        await writeFile(path.join(ipcDir, "mod-settings.json"), JSON.stringify({ enableLuaCodeMode, allowBlackwall: false }));
+        const args = { code: enableLuaCodeMode ? "return capri.blackwall(10)" : "return capri.enemies(10)" };
+        const viaPi = await descriptor.invoke(args);
+        expect(viaPi).toMatchObject({ ok: false, details: { blockedBySettings: true } });
+        const viaMcp = await server.handleRequest({
+          jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args }
+        });
+        expect(viaMcp?.result).toMatchObject({ isError: true });
+        expect(JSON.stringify(viaMcp?.result)).toContain(viaPi.worldFact);
+      }
+    } finally {
+      await bridge.close();
+      await rm(ipcDir, { recursive: true, force: true });
+    }
+  });
+
   it("trips SecurityIsolationError immediately if any host tool is present", () => {
     expect(() => assertZeroHostSystemTools(["cp2077_give_item", "bash"])).toThrow(SecurityIsolationError);
     expect(() => assertZeroHostSystemTools(["read"])).toThrow(SecurityIsolationError);
@@ -33,7 +68,9 @@ describe("Zero Host System Tools Security Isolation & PiGameAgent", () => {
       });
 
       const activeTools = await agent.start();
-      expect(activeTools.length).toBe(13);
+      expect(activeTools.length).toBe(14);
+      expect(activeTools).toContain("cp2077_read_skill");
+      expect([...activeTools].sort()).toEqual(new CyberpunkGameMcpServer(bridge, { profile: "optimized" }).registeredToolNames.sort());
       expect(activeTools).toContain("cp2077_blackwall_pulse");
       expect(activeTools).toContain("cp2077_lua_codemode");
       for (const toolName of activeTools) {

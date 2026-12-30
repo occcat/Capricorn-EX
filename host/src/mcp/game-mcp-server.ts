@@ -1,12 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-
-function defineTool<T extends ToolDefinition>(tool: T): T {
-  return tool;
-}
-import { Type, type TSchema } from "typebox";
+import { createReadSkillToolDescriptor, readSkillMarkdown, type CapricornSkillName } from "../tools/tactical-manuals.js";
+import type { TSchema } from "typebox";
 import { CYBERPUNK_CODEX } from "../codex/cyberpunk-codex.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
 import {
@@ -17,7 +13,7 @@ import {
 
 export type McpProfile = "baseline" | "optimized";
 
-export type CapricornSkillName = "cet-lua-codemode" | "blackwall-protocol";
+export type { CapricornSkillName };
 export type ReadSkillSelection = CapricornSkillName | "all";
 
 export interface CyberpunkGameMcpServerOptions {
@@ -79,10 +75,6 @@ const SKILL_CATALOG: readonly SkillMetadata[] = [
       "Load the Blackwall Protocol manual covering Canto/Erebus/Blackwall Gateway IDs, civilian zero-harm protection, blackwall_breach HUD cues, and Capri persona isolation."
   }
 ] as const;
-
-const SKILL_BY_NAME = new Map<CapricornSkillName, SkillMetadata>(
-  SKILL_CATALOG.map((entry) => [entry.name, entry])
-);
 
 const SKILL_BY_URI = new Map<string, SkillMetadata>(
   SKILL_CATALOG.map((entry) => [entry.uri, entry])
@@ -236,10 +228,6 @@ function extractRecoveryHint(outcome: ToolInvokeOutcome): string | undefined {
   return undefined;
 }
 
-function detectBlackwallLuaBypassWhenLocked(rawCode: string): boolean {
-  return /\bcapri\s*[.:]\s*blackwall\b|HauntedBlackwallForceKill/i.test(rawCode);
-}
-
 export class CyberpunkGameMcpServer {
   readonly profile: McpProfile;
   readonly skillsDir: string;
@@ -253,7 +241,7 @@ export class CyberpunkGameMcpServer {
 
     const list = [...createCyberpunkGameTools(bridge)];
     if (this.profile === "optimized") {
-      list.push(this.createReadSkillToolDescriptor());
+      list.push(createReadSkillToolDescriptor(this.skillsDir));
     }
     assertZeroHostSystemTools(list.map((tool) => tool.name));
     this.tools = new Map(list.map((tool) => [tool.name, tool]));
@@ -261,125 +249,6 @@ export class CyberpunkGameMcpServer {
 
   get registeredToolNames(): string[] {
     return [...this.tools.keys()];
-  }
-
-  private createReadSkillToolDescriptor(): GameToolDescriptor {
-    const schema = Type.Object({
-      skill: Type.Union(
-        [
-          Type.Literal("cet-lua-codemode"),
-          Type.Literal("blackwall-protocol"),
-          Type.Literal("all")
-        ],
-        {
-          description:
-            "Skill manual to read: 'cet-lua-codemode' (capri.* Lua API, RED4 IDs, firewall rules), 'blackwall-protocol' (Canto/Erebus/Gateway IDs, civilian safety, HUD & Capri persona rules), or 'all'."
-        }
-      )
-    });
-
-    const description =
-      "Read Capricorn-EX tactical Skill Over MCP manuals (cet-lua-codemode, blackwall-protocol, or all) containing complete capri.* Lua helper signatures, iconic Blackwall & Night City TweakDB IDs, Blackwall dual-firewall redlines, and Capri persona isolation rules. Call this before writing complex cp2077_lua_codemode scripts or executing Blackwall protocols.";
-
-    const handler = async (
-      args: Record<string, unknown>
-    ): Promise<{ ok: boolean; worldFact: string; details: Record<string, unknown> }> => {
-      const rawSkill = typeof args.skill === "string" ? args.skill.trim() : "all";
-      const targetNames: CapricornSkillName[] =
-        rawSkill === "cet-lua-codemode"
-          ? ["cet-lua-codemode"]
-          : rawSkill === "blackwall-protocol"
-            ? ["blackwall-protocol"]
-            : rawSkill === "all"
-              ? ["cet-lua-codemode", "blackwall-protocol"]
-              : [];
-
-      if (targetNames.length === 0) {
-        const recoveryHint =
-          "参数 skill 仅支持 \"cet-lua-codemode\"、\"blackwall-protocol\" 或 \"all\"，请修正后重试。";
-        return {
-          ok: false,
-          worldFact: "未找到名为「" + rawSkill + "」的摩羯战术技能手册。",
-          details: {
-            requestedSkill: rawSkill,
-            availableSkills: ["cet-lua-codemode", "blackwall-protocol", "all"],
-            recoveryHint
-          }
-        };
-      }
-
-      const sections: string[] = [];
-      const loadedUris: string[] = [];
-      for (const name of targetNames) {
-        const content = this.readSkillMarkdown(name);
-        const meta = SKILL_BY_NAME.get(name);
-        if (!content || !meta) {
-          return {
-            ok: false,
-            worldFact: "技能手册「" + name + "」文件尚未就绪（检索目录：" + this.skillsDir + "）。",
-            details: {
-              requestedSkill: name,
-              skillsDir: this.skillsDir,
-              recoveryHint: "请检查 skills/<skillName>/SKILL.md 是否存在，或直接使用基础 cp2077_* 工具。"
-            }
-          };
-        }
-        loadedUris.push(meta.uri);
-        sections.push(content);
-      }
-
-      const combinedMarkdown = sections.join("\n\n===\n\n");
-      return {
-        ok: true,
-        worldFact: combinedMarkdown,
-        details: {
-          skill: rawSkill,
-          uris: loadedUris,
-          charCount: combinedMarkdown.length
-        }
-      };
-    };
-
-    const piTool = defineTool({
-      name: "cp2077_read_skill",
-      label: "Read Capricorn Tactical Skill Manual",
-      description,
-      promptSnippet: "cp2077_read_skill: " + description,
-      parameters: schema,
-      execute: async (_toolCallId, params) => {
-        const outcome = await handler((params ?? {}) as Record<string, unknown>);
-        return {
-          content: [{ type: "text", text: outcome.worldFact }],
-          details: outcome.details
-        };
-      }
-    });
-
-    return {
-      name: "cp2077_read_skill",
-      description,
-      inputSchema: schema,
-      invoke: handler,
-      piTool
-    };
-  }
-
-  private readSkillMarkdown(skillName: CapricornSkillName): string | null {
-    const candidates = [
-      path.join(this.skillsDir, skillName, "SKILL.md"),
-      path.join(this.skillsDir, skillName + ".SKILL.md"),
-      path.join("/tmp/capricorn-m2-stage", skillName + ".SKILL.md")
-    ];
-    for (const filePath of candidates) {
-      if (existsSync(filePath)) {
-        try {
-          return readFileSync(filePath, "utf8");
-        } catch {
-          continue;
-        }
-      }
-    }
-    return null;
   }
 
   private formatToolDescription(tool: GameToolDescriptor): string {
@@ -514,54 +383,6 @@ export class CyberpunkGameMcpServer {
 
       await this.syncBridgeInputsSafe();
       const rawArgs = isPlainRecord(request.params?.arguments) ? request.params.arguments : {};
-
-      if (
-        name === "cp2077_lua_codemode" &&
-        this.bridge.settings?.allowBlackwall === false &&
-        typeof rawArgs.code === "string" &&
-        detectBlackwallLuaBypassWhenLocked(rawArgs.code)
-      ) {
-        const lockedHint =
-          "宿主已在设置面板中关闭黑墙协议开关（allowBlackwall = false），严禁通过 Lua 脚本绕过开关调用 capri.blackwall 或施加 BaseStatusEffect.HauntedBlackwallForceKill；请改用 capri.collapse / capri.blind / capri.electrocute 等非黑墙手段压制敌人，或直接以摩羯口吻向宿主说明黑墙网关当前已被锁闭。";
-        const lockedOutcome: ToolInvokeOutcome = {
-          ok: false,
-          worldFact: "宿主已在摩羯设置面板中锁闭黑墙网关协议，禁止释放黑墙侵蚀效果。",
-          details: {
-            blockedBySettings: true,
-            setting: "allowBlackwall",
-            recoveryHint: lockedHint
-          },
-          recoveryHint: lockedHint
-        };
-        if (this.profile === "baseline") {
-          const basicMsg = stripBaselineFailureText(lockedOutcome);
-          return {
-            jsonrpc: "2.0",
-            id,
-            result: {
-              isError: true,
-              content: [{ type: "text", text: basicMsg }],
-              structuredContent: { ok: false, worldFact: basicMsg }
-            }
-          };
-        }
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            isError: true,
-            content: [
-              { type: "text", text: this.formatOptimizedToolCallText(name, lockedOutcome) }
-            ],
-            structuredContent: {
-              ok: false,
-              worldFact: lockedOutcome.worldFact,
-              details: lockedOutcome.details,
-              recoveryHint: lockedHint
-            }
-          }
-        };
-      }
 
       const outcome: ToolInvokeOutcome = await tool.invoke(rawArgs);
 
@@ -709,7 +530,7 @@ export class CyberpunkGameMcpServer {
       if (this.profile === "optimized") {
         const matchedSkill = SKILL_BY_URI.get(uri);
         if (matchedSkill) {
-          const markdown = this.readSkillMarkdown(matchedSkill.name);
+          const markdown = readSkillMarkdown(matchedSkill.name, this.skillsDir);
           if (!markdown) {
             return {
               jsonrpc: "2.0",
@@ -790,7 +611,7 @@ export class CyberpunkGameMcpServer {
         };
       }
 
-      const markdown = this.readSkillMarkdown(matchedSkill.name);
+      const markdown = readSkillMarkdown(matchedSkill.name, this.skillsDir);
       if (!markdown) {
         return {
           jsonrpc: "2.0",

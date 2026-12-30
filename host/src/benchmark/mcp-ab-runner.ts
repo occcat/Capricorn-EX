@@ -180,11 +180,9 @@ function resolveSkillsDir(repoRoot: string, explicitSkillsDir?: string): string 
 }
 
 function normalizePiModel(rawModel?: string): string {
-  const trimmed = (rawModel ?? "magpie/codex/gpt-6.2-sol").trim();
-  if (!trimmed || trimmed === "gpt-6.2-sol" || trimmed === "codex/gpt-6.2-sol") {
-    return "magpie/codex/gpt-6.2-sol";
-  }
-  return trimmed;
+  const id = (rawModel?.trim() || "gpt-6.2-sol").replace(/^openai\//, "");
+  if (!/^gpt-[a-z0-9.-]+$/i.test(id)) throw new Error("Only official OpenAI GPT models are supported");
+  return "openai/" + id;
 }
 
 function buildDelegatedVoicePrompt(playerUtterance: string): string {
@@ -638,7 +636,7 @@ function parsePiJsonOutput(stdout: string): PiParsedOutput {
 
   return {
     assistantReply,
-    modelUsed: modelUsed || "codex/gpt-6.2-sol",
+    modelUsed: modelUsed || "unknown",
     declaredTools,
     toolSteps,
     hostToolViolation

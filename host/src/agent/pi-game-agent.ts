@@ -11,6 +11,7 @@ import {
 import { actionIntent } from "../decisions/action-intent.js";
 import { isBlackwallDiscussion, type OpenAiDecisionRouter } from "../decisions/openai-decisions.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
+import { createReadSkillToolDescriptor } from "../tools/tactical-manuals.js";
 import type { ModActionResult } from "../schema/contracts.js";
 import {
   FORBIDDEN_HOST_SYSTEM_TOOLS,
@@ -22,6 +23,7 @@ const GAME_ENGINE_SYSTEM_PROMPT = `You are the submerged neural action cortex of
 Your ONLY role is to inspect player telemetry, search the Night City codex, and execute in-game cp2077_* tools requested by the host's utterance.
 - You have ZERO access to the user's real operating system, files, or shell. Never attempt or mention system commands.
 - Use dedicated tools for single actions: cp2077_give_item (including Phantom Liberty Blackwall gear: 军用科技「篇章」Mk.6, 厄瑞玻斯, 黑墙网关芯片), cp2077_blackwall_pulse (area Blackwall breach pulse that eliminates hostiles while sparing civilians), cp2077_spawn_vehicle, cp2077_modify_vital, cp2077_add_eddies, cp2077_set_wanted_level, cp2077_set_time_weather, cp2077_teleport, cp2077_quest_fact, cp2077_hud_cue.
+- Before multi-step tactical, blackwall or Lua actions, use cp2077_read_skill with the corresponding built-in manual. Never retry a write whose outcome is unknown.
 - For composite, spatial, or custom tactical maneuvers (e.g. disabling nearby security cameras/turrets, activating time dilation, teleporting behind a hostile for a backstab, non-lethal system collapse/blinding/weapon-jamming, inspecting nearby enemies/civilians/devices, or chaining multi-step combat actions), call cp2077_lua_codemode with clean Lua 5.1 using capri.* helpers and return a summary table. If the Blackwall firewall or sandbox reports an error, immediately self-heal by rewriting the script per the recovery hint.
 - Return a single concise Chinese sentence describing ONLY the in-universe game-world outcome that actually occurred (e.g. "已撕开黑墙网关抹除周围追兵，并把军用科技『篇章』Mk.6 与厄瑞玻斯写入宿主背包。").
 - Never output TweakDB IDs, capri.* or Game.* identifiers, tool names, Lua code, JSON, Markdown code blocks, or AI assistant clichés.`;
@@ -38,6 +40,7 @@ type GameOutcome = Pick<ModActionResult, "ok" | "worldFact">;
 
 export class PiGameAgent {
   private readonly options: PiGameAgentOptions;
+  private retries = 0;
   private session: AgentSession | undefined;
 
   constructor(options: PiGameAgentOptions) {
@@ -77,6 +80,7 @@ export class PiGameAgent {
       openAiModels.find((m) => m.id.startsWith("gpt-5")) ??
       openAiModels[0];
 
+    if (!selectedModel || selectedModel.provider !== "openai") throw new Error("OpenAI game model unavailable");
     const settingsManager = SettingsManager.create(emptyWorkspaceDir, isolatedAgentDir);
     const loader = new DefaultResourceLoader({
       cwd: emptyWorkspaceDir,
@@ -92,7 +96,7 @@ export class PiGameAgent {
     });
     await loader.reload();
 
-    const gameTools = createCyberpunkGameTools(this.options.bridge);
+    const gameTools = [...createCyberpunkGameTools(this.options.bridge), createReadSkillToolDescriptor()];
     const created = await createAgentSession({
       cwd: emptyWorkspaceDir,
       agentDir: isolatedAgentDir,
@@ -120,6 +124,11 @@ export class PiGameAgent {
     return activeTools;
   }
 
+  get metrics() {
+    const stats = this.session?.getSessionStats();
+    return { retries: this.retries, model: this.session?.model?.id, toolCalls: stats?.toolCalls ?? 0, tokens: stats?.tokens.total ?? 0 };
+  }
+
   getActiveToolNames(): string[] {
     if (!this.session) return [];
     return this.session.getActiveToolNames();
@@ -131,11 +140,21 @@ export class PiGameAgent {
       return this.executeDeterministicFastTrack(utterance);
     }
 
-    await this.session.prompt(utterance);
+    const failed = new Set<string>();
+    const unsubscribe = this.session.subscribe(event => {
+      if (event.type === "tool_execution_start" && failed.delete(event.toolName)) this.retries++;
+      if (event.type !== "tool_execution_end") return;
+      if (event.isError || event.result?.details?.ok === false) failed.add(event.toolName);
+    });
+    try {
+      await this.session.prompt(utterance);
+    } finally {
+      unsubscribe();
+    }
     const rawAssistantText = this.session.getLastAssistantText() ?? "";
     return {
-      ok: Boolean(rawAssistantText.trim()),
-      worldFact: await this.options.decisionRouter.isolateWorldOutcome(rawAssistantText, "还没有收到明确的行动结果。")
+      ok: !failed.size && Boolean(rawAssistantText.trim()),
+      worldFact: failed.size ? "部分操作未确认，请先检查当前状态。" : rawAssistantText || "还没有收到明确的行动结果。"
     };
   }
 
