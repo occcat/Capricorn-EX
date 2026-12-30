@@ -9,11 +9,6 @@ local M = {
     editingProxy = false
 }
 
-local ANIM_LIST = {
-    "idle", "listening", "speaking", "thinking",
-    "playful", "teasing", "combat_high", "swarm_eyes", "blackwall_breach"
-}
-
 -- Keep the native page and the optional-dependency-free Studio on one set
 -- of defaults, ranges, choice codes and change handlers.
 local GROUPS = {
@@ -151,9 +146,9 @@ function M.setupNativeSettings(config, hud)
             ns.addButton(group.path, i18n.t("opt_preview_anim"), i18n.t("opt_preview_anim_desc"),
                 i18n.t("btn_preview"), 45, function()
                     repeat
-                        M.previewIndex = (M.previewIndex % #ANIM_LIST) + 1
-                    until hud.canPreview(ANIM_LIST[M.previewIndex], config.values)
-                    hud.triggerPreview(ANIM_LIST[M.previewIndex])
+                        M.previewIndex = (M.previewIndex % #hud.states) + 1
+                    until hud.canPreview(hud.states[M.previewIndex], config.values)
+                    hud.triggerPreview(hud.states[M.previewIndex])
                 end)
         end
     end
@@ -199,7 +194,7 @@ end
 
 local function section(key)
     ImGui.Spacing()
-    ImGui.TextColored(0.32, 0.91, 0.93, 1, i18n.t("group_" .. key))
+    ImGui.TextColored(0.25, 1, 0.71, 1, i18n.t("group_" .. key))
 end
 
 local function note(key, warning)
@@ -213,9 +208,9 @@ local function note(key, warning)
 end
 
 local function primaryButton(label, width)
-    ImGui.PushStyleColor(ImGuiCol.Button, 0.34, 0.88, 0.88, 1)
-    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, 0.53, 0.96, 0.96, 1)
-    ImGui.PushStyleColor(ImGuiCol.ButtonActive, 0.25, 0.76, 0.79, 1)
+    ImGui.PushStyleColor(ImGuiCol.Button, 0.19, 1, 0.66, 1)
+    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, 0.5, 1, 0.82, 1)
+    ImGui.PushStyleColor(ImGuiCol.ButtonActive, 0.18, 0.81, 0.62, 1)
     ImGui.PushStyleColor(ImGuiCol.Text, 0.04, 0.07, 0.11, 1)
     local pressed = ImGui.Button(label, width, ImGui.GetFrameHeight())
     ImGui.PopStyleColor(4)
@@ -347,12 +342,12 @@ local function drawHud(config, hud)
     section("preview")
     local available = ImGui.GetContentRegionAvail()
     local widest = 0
-    for _, state in ipairs(ANIM_LIST) do
+    for _, state in ipairs(hud.states) do
         widest = math.max(widest, ImGui.CalcTextSize(i18n.t("anim_" .. state)))
     end
     local columns = math.max(1, math.min(3, math.floor((available + 8) / (widest + 32))))
     local width = math.floor((available - 8 * (columns - 1)) / columns)
-    for index, state in ipairs(ANIM_LIST) do
+    for index, state in ipairs(hud.states) do
         if (index - 1) % columns ~= 0 then ImGui.SameLine(0, 8) end
         local active = hud.previewState == state and (not hud.previewUntilTime or ImGui.GetTime() < hud.previewUntilTime)
         if active then ImGui.PushStyleColor(ImGuiCol.Button, 0.58, 0.15, 0.28, 1) end
@@ -415,8 +410,8 @@ local COLORS = {
     { "Separator", 0.24, 0.25, 0.35 }, { "FrameBg", 0.13, 0.15, 0.22 },
     { "FrameBgHovered", 0.2, 0.24, 0.32 }, { "FrameBgActive", 0.23, 0.32, 0.4 },
     { "Button", 0.17, 0.19, 0.27 }, { "ButtonHovered", 0.26, 0.31, 0.41 },
-    { "ButtonActive", 0.27, 0.41, 0.47 }, { "CheckMark", 0.35, 0.93, 0.91 },
-    { "SliderGrab", 0.12, 0.45, 0.5 }, { "SliderGrabActive", 0.13, 0.55, 0.59 },
+    { "ButtonActive", 0.27, 0.41, 0.47 }, { "CheckMark", 0.19, 1, 0.66 },
+    { "SliderGrab", 0.10, 0.47, 0.39 }, { "SliderGrabActive", 0.13, 0.55, 0.48 },
     { "Tab", 0.12, 0.13, 0.2 }, { "TabHovered", 0.44, 0.18, 0.28 },
     { "TabSelected", 0.57, 0.13, 0.25 },
     { "Header", 0.5, 0.15, 0.25 }, { "HeaderHovered", 0.39, 0.22, 0.32 },
@@ -428,7 +423,7 @@ function M.drawStudioWindow(config, hud, host)
     if screenW <= 0 or screenH <= 0 then return end
     local line = ImGui.GetTextLineHeight()
     local width = math.min(screenW, math.max(472, line * 26))
-    local height = math.min(screenH, math.max(556, line * 33))
+    local height = math.min(screenH, math.max(606, line * 36))
     local margin = math.min(24, math.floor((screenW - width) / 2), math.floor((screenH - height) / 2))
     local dockedLeft = config.values.hudAnchor == "top_left" or config.values.hudAnchor == "bottom_left"
     ImGui.SetNextWindowPos(dockedLeft and (screenW - width - margin) or margin, margin, ImGuiCond.FirstUseEver)
@@ -460,7 +455,7 @@ function M.drawStudioWindow(config, hud, host)
         if warning then
             ImGui.PushStyleColor(ImGuiCol.Text, 1, 0.74, 0.42, 1)
         else
-            ImGui.PushStyleColor(ImGuiCol.Text, 0.34, 0.93, 0.9, 1)
+            ImGui.PushStyleColor(ImGuiCol.Text, 0.25, 1, 0.71, 1)
         end
         ImGui.TextWrapped(badge)
         ImGui.PopStyleColor(1)

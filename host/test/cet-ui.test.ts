@@ -259,15 +259,21 @@ describe("CET overlay layout and controls", () => {
           expect(card.kind).toBe("window");
           expect(card.x).toBe(anchor.endsWith("right") ? displayWidth - 36 - card.width : 36);
           expect(card.y).toBe(anchor.startsWith("bottom") ? displayHeight - 36 - card.height : 36);
-          const avatar = frame.uiTrace[1]!;
-          expect(avatar.kind).toBe("rect");
-          expect(avatar.width).toBe(Math.floor(96 * scale));
+          const tiles = frame.uiTrace.filter((item) => item.kind === "image");
+          expect(tiles.length).toBeGreaterThan(3);
+          const rightEdge = Math.max(...tiles.map((tile) => tile.x + tile.width));
+          for (const tile of tiles) {
+            expect(tile.label).toBe("assets/capri.png");
+            expect(tile.x).toBeGreaterThanOrEqual(card.x);
+            expect(tile.y).toBeGreaterThanOrEqual(card.y);
+            expect(tile.y + tile.height).toBeLessThanOrEqual(card.y + card.height);
+          }
           const texts = frame.uiTrace.filter((item) => item.kind === "text");
           expect(texts).toHaveLength(4);
           expect(texts[2]?.label).toMatch(/新台词😀$/u);
           expect(texts[3]?.label).toMatch(/我的话$/);
           for (const [i, text] of texts.entries()) {
-            expect(text.x).toBeGreaterThan(avatar.x + avatar.width);
+            expect(text.x).toBeGreaterThan(rightEdge);
             expect(text.x + text.width).toBeLessThanOrEqual(card.x + card.width);
             expect(text.y + text.height).toBeLessThanOrEqual(card.y + card.height);
             if (i > 0) expect(text.y).toBeGreaterThanOrEqual(texts[i - 1]!.y + texts[i - 1]!.height);
@@ -293,7 +299,7 @@ describe("CET overlay layout and controls", () => {
         } else {
           expect(frame.textsDrawn).toContain("Live text");
         }
-        expect(frame.uiTrace.filter((item) => item.kind === "rect").length).toBeGreaterThan(8);
+        expect(frame.uiTrace.some((item) => item.kind === "image")).toBe(true);
         titles.add(frame.textsDrawn[0]!);
       }
       expect(titles.size).toBe(ANIMATION_STATES.length);
