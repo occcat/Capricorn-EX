@@ -1,6 +1,7 @@
 -- Capricorn-EX Blackwall CET Lua Code Mode Sandbox Executor
 -- 100% compatible with Cyber Engine Tweaks LuaSandbox.cpp (loadstring present; load/setfenv/getfenv/debug nil)
 
+local config = require("modules/config")
 local M = {}
 
 local DEFAULT_MAX_STEPS = 50000
@@ -617,6 +618,10 @@ local function createCapriApi(logs, allowlistedFacts)
         if targetOrId == nil or type(effectId) ~= "string" or effectId == "" then
             return false
         end
+        if effectId:lower():find("hauntedblackwallforcekill", 1, true) and
+            (not config.values.allowBlackwall or not isEntityHostile(targetOrId) or isEntityDead(targetOrId)) then
+            return false
+        end
         if not Game or type(Game.GetStatusEffectSystem) ~= "function" then
             return false
         end
@@ -639,6 +644,7 @@ local function createCapriApi(logs, allowlistedFacts)
     end
 
     function capri.blackwall(targetOrRadius)
+        if not config.values.allowBlackwall then return 0 end
         if targetOrRadius == nil or type(targetOrRadius) == "number" then
             local radius = tonumber(targetOrRadius) or 20
             local hostiles = capri.enemies(radius)
