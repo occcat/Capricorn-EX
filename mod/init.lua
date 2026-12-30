@@ -15,12 +15,12 @@ local CapricornEX = {
     telemetryTimer = 0.0
 }
 
-registerInput("capricorn_ptt_hold", "Capricorn-EX: 按住与摩羯说话 (Push-to-Talk)", function(isDown)
-    config.values.pttPressed = (isDown == true)
+registerInput("capricorn_ptt_hold", "Capricorn-EX: 按住与摩羯说话 / Push-to-Talk", function(isDown)
+    config.values.pttPressed = isDown == true and config.values.enabled and config.values.pickupMode == "ptt"
     config.syncToIpc()
 end)
 
-registerHotkey("capricorn_toggle_hud", "Capricorn-EX: 切换摩羯全息 HUD 显隐", function()
+registerHotkey("capricorn_toggle_hud", "Capricorn-EX: 切换摩羯全息 HUD / Toggle HUD", function()
     config.values.hudVisible = not config.values.hudVisible
     config.save()
     settingsUi.syncOptionToNative("hudVisible", config.values.hudVisible)
@@ -38,29 +38,34 @@ end)
 
 registerForEvent("onOverlayClose", function()
     CapricornEX.overlayOpen = false
+    settingsUi.showProxy = false
 end)
 
 registerForEvent("onUpdate", function(delta)
-    if not config.values.enabled then
-        return
-    end
-
     CapricornEX.ipcTimer = CapricornEX.ipcTimer + delta
     if CapricornEX.ipcTimer >= 0.05 then
         CapricornEX.ipcTimer = 0.0
-        ipc.pollAndExecute(actions.execute)
+        ipc.pollAndExecute(actions.execute, config.values.enabled)
+        settingsUi.update(config, ipc.hostState)
     end
 
+    if not config.values.enabled then return end
     CapricornEX.telemetryTimer = CapricornEX.telemetryTimer + delta
     if CapricornEX.telemetryTimer >= 0.50 then
         CapricornEX.telemetryTimer = 0.0
+        if config.values.pttPressed then config.syncToIpc() end
         local snap = telemetry.collect()
         ipc.writeTelemetry(snap)
     end
 end)
 
+registerForEvent("onShutdown", function()
+    config.values.pttPressed = false
+    config.syncToIpc()
+end)
+
 registerForEvent("onDraw", function()
-    hud.draw(config.values, ipc.hostState, CapricornEX.overlayOpen)
+    hud.draw(config.values, ipc.hostState, CapricornEX.overlayOpen, settingsUi.bounds)
     if CapricornEX.overlayOpen then
         settingsUi.drawStudioWindow(config, hud, ipc.hostState)
     end

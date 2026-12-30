@@ -33,6 +33,7 @@ export const VOICE_CLONE_PROFILES = ["capri_zh", "capri_jp", "capri_en", "custom
 export type VoiceCloneProfile = (typeof VOICE_CLONE_PROFILES)[number];
 
 export const ModSettingsSchema = z.object({
+  language: z.enum(["zh", "en"]).default("zh"),
   enabled: z.boolean().default(true),
   proxyMode: z.enum(PROXY_MODES).default("direct"),
   customProxyUrl: z.string().max(256).default(""),
@@ -142,11 +143,23 @@ export const HudDirectiveSchema = z.object({
 
 export type HudDirective = z.infer<typeof HudDirectiveSchema>;
 
+export const StudioStatusSchema = z.object({
+  live: z.enum(["unavailable", "connecting", "ready", "error"]).default("unavailable"),
+  audioEnabled: z.boolean().default(false),
+  proxyRejected: z.boolean().default(false),
+  textPromptAck: z.number().int().nonnegative().default(0),
+  textPromptResult: z.enum(["idle", "accepted", "unavailable", "failed"]).default("idle"),
+  clearMemoryAck: z.number().int().nonnegative().default(0)
+});
+
+export type StudioStatus = z.infer<typeof StudioStatusSchema>;
+
 export const HostToModEnvelopeSchema = z.object({
   seq: z.number().int().nonnegative(),
   updatedAtMs: z.number().nonnegative(),
   hostOnline: z.boolean(),
   proxySummary: z.string().max(128).default("DIRECT"),
+  studio: StudioStatusSchema.default({}),
   hud: HudDirectiveSchema,
   commands: z.array(GameCommandSchema).max(32).default([])
 });

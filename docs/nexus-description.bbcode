@@ -17,13 +17,14 @@
 [list]
 [*][b]必选[/b]：Cyber Engine Tweaks (v1.30+，已在 v1.38.1 及无头 LuaJIT 2.1 引擎验证)
 [*][b]推荐（可选）[/b]：Native Settings UI (v1.96+，用于开启主菜单与暂停菜单原生 Mods 设置页；未安装时自动回退至 CET 控制台内置设置窗口)
-[*][b]宿主运行环境[/b]：Windows 10/11 (x64) + Node.js 22+ + 你自己的 OpenAI API Key
+[*][b]宿主运行环境[/b] Windows 10/11 (x64) 和 Node.js 22.19.0 或更高版本。在线对话需要自己的 OpenAI API Key。
 [/list]
 
 [size=5][b]安装步骤[/b][/size]
 [list=1]
 [*]使用 Vortex 安装 [b]Capricorn-EX-CET-Mod-v0.3.0.zip[/b]，或将其解压到《赛博朋克 2077》游戏根目录。
-[*]解压 [b]Capricorn-EX-Companion-Host-v0.3.0.zip[/b] 到任意目录，将 [font=Courier New].env.example[/font] 复制为 [font=Courier New].env[/font] 并填入你的 [font=Courier New]OPENAI_API_KEY[/font]。
+[*]解压 [b]Capricorn-EX-Companion-Host-v0.3.0.zip[/b]。在解压后的 [font=Courier New]Capricorn-EX-Host[/font] 目录执行 [font=Courier New]npm.cmd --prefix host ci --omit=dev[/font] 安装依赖，再执行 [font=Courier New]node host\dist\cli.js doctor[/font] 检查环境。
+[*]将 [font=Courier New].env.example[/font] 复制为 [font=Courier New].env[/font] 并填入你的 [font=Courier New]OPENAI_API_KEY[/font]。
 [*]（可选，开启本地摩羯声纹克隆）在解压目录运行 [font=Courier New]powershell -ExecutionPolicy Bypass -File scripts\download-voice-models.ps1[/font] 拉取 OpenVoice V2 ONNX 权重；如需 1:1 复刻原片干声，将 10~30 秒摩羯人声放入 [font=Courier New]voices\capri-reference.wav[/font] 并双击 [font=Courier New]scripts\enroll-voice.cmd[/font]。
 [*]双击运行 [font=Courier New]scripts\start-host.cmd[/font]（自动探测 Steam / GOG 游戏目录），启动游戏即可在「Mods -> Capricorn-EX」中实时切换摩羯声纹档位、脑机芯片音效、黑墙协议与系统代理设置。
 [/list]

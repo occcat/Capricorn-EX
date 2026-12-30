@@ -1322,6 +1322,15 @@ local function registerNativeOption(opt)
     return opt
 end
 
+function nativeSettingsMod.removeOption(opt)
+    for i, item in H.ipairs(nativeSettingsState.options) do
+        if item == opt then
+            H.tblRemove(nativeSettingsState.options, i)
+            return
+        end
+    end
+end
+
 function nativeSettingsMod.addSwitch(...)
     local path, label, desc, currentVal, defaultVal, callback = stripNsSelf(...)
     return registerNativeOption({
@@ -1427,8 +1436,9 @@ end
 
 function nativeSettingsMod.setOption(...)
     local opt, val = stripNsSelf(...)
-    if H.type(opt) == "table" then
+    if H.type(opt) == "table" and opt.value ~= val then
         opt.value = val
+        if opt.callback then opt.callback(val) end
     end
 end
 
@@ -1458,8 +1468,8 @@ end
 -- ImGui & ImGui Enums
 local function makeEnumTable(tbl)
     return H.setmetatable(tbl, {
-        __index = function()
-            return 0
+        __index = function(_, key)
+            H.error("Unsupported ImGui enum: " .. key)
         end,
     })
 end
@@ -1497,6 +1507,7 @@ local sbImGuiWindowFlags = makeEnumTable({
     NoNav = 786432,
     NoDecoration = 43,
     NoInputs = 786944,
+    NoDocking = 1048576,
 })
 
 local sbImGuiStyleVar = makeEnumTable({
@@ -1561,6 +1572,7 @@ local sbImGuiCol = makeEnumTable({
     Tab = 33,
     TabHovered = 34,
     TabActive = 35,
+    TabSelected = 35,
 })
 
 local sbImGuiColorEditFlags = makeEnumTable({
@@ -1592,7 +1604,54 @@ local imguiWinY = 0.0
 local imguiWinW = 400.0
 local imguiWinH = 300.0
 
+-- Optional frame trace for layout and interaction tests. Coordinates are in
+-- screen pixels. Glyph advances approximate a monospace Latin / full-width CJK font.
+local ui = { font = 16, trace = markJsonArray({}), input = {}, saved = {} }
+
+function ui.measure(text, wrap)
+    local x, maxX, lines = 0, 0, 1
+    for glyph in text:gmatch("[^\128-\191][\128-\191]*") do
+        local w = #glyph > 1 and ui.font or ui.font * 0.5
+        if glyph == "\n" or (wrap and wrap > 0 and x + w > wrap) then
+            maxX, x, lines = H.mathMax(maxX, x), 0, lines + 1
+        end
+        if glyph ~= "\n" then x = x + w end
+    end
+    return H.mathMax(maxX, x), ui.font * lines
+end
+
+function ui.record(kind, label, x, y, width, height)
+    if not ui.capture then return end
+    H.tblInsert(ui.trace, {
+        kind = kind, label = label, x = x, y = y, width = width, height = height,
+        disabled = ui.disabled > 0
+    })
+end
+
+function ui.stack(name, delta)
+    ui.stacks[name] = (ui.stacks[name] or 0) + delta
+    H.assert(ui.stacks[name] >= 0, "ImGui stack underflow: " .. name)
+end
+
+function ui.item(kind, label, w, h)
+    local width = w or ui.itemWidth or ui.measure((label:gsub("##.*", ""))) + 18
+    local height = h or ui.font + 10
+    ui.record(kind, label, imguiWinX + imguiCursorX, imguiWinY + imguiCursorY, width, height)
+    ui.previous = { x = imguiCursorX + width, y = imguiCursorY }
+    imguiCursorX, imguiCursorY = ui.padX, imguiCursorY + height + ui.spaceY
+    ui.itemWidth = nil
+    local key = label:match("###(.+)$") or label
+    local value = ui.input[key]
+    ui.input[key] = nil
+    if ui.disabled == 0 then return value end
+end
+
 local function resetFrameUiMetrics()
+    ui.trace = markJsonArray({})
+    ui.stacks, ui.disabled, ui.disabledStack = {}, 0, {}
+    ui.firstTab, ui.itemWidth, ui.previous = true, nil, nil
+    ui.padX, ui.padY, ui.spaceX, ui.spaceY = 8, 8, 8, 4
+    ui.styles = {}
     frameDrawCalls = 0
     frameWindows = markJsonArray({})
     frameTexts = markJsonArray({})
@@ -1602,6 +1661,9 @@ local function resetFrameUiMetrics()
 end
 
 local function commitFrameUiMetrics()
+    for name, count in H.pairs(ui.stacks) do
+        H.assert(count == 0, "Unbalanced ImGui stack: " .. name)
+    end
     uiState.lastFrameDrawCalls = frameDrawCalls
     uiState.windowsDrawn = frameWindows
     uiState.textsDrawn = frameTexts
@@ -1669,15 +1731,49 @@ local imguiCore = {
     end,
     GetContentRegionAvail = function()
         countDraw()
-        return H.mathMax(0, imguiWinW - imguiCursorX), H.mathMax(0, imguiWinH - imguiCursorY)
+        return H.mathMax(0, imguiWinW - imguiCursorX - ui.padX), H.mathMax(0, imguiWinH - imguiCursorY - ui.padY)
     end,
-    CalcTextSize = function(text)
+    GetTextLineHeight = function()
         countDraw()
-        local s = H.tostring(text or "")
-        return (#s) * 7.0, 16.0
+        return ui.font
     end,
-    SetNextWindowPos = function(x, y)
+    GetFrameHeight = function()
         countDraw()
+        return ui.font + 10
+    end,
+    CalcTextSize = function(text, hideId, wrap)
+        countDraw()
+        return ui.measure(hideId and text:gsub("##.*", "") or text, wrap)
+    end,
+    GetWindowDrawList = function()
+        countDraw()
+        return frameWindows[#frameWindows]
+    end,
+    GetColorU32 = function(r, g, b, a)
+        countDraw()
+        return H.mathFloor(r * 255) + H.mathFloor(g * 255) * 256
+            + H.mathFloor(b * 255) * 65536 + H.mathFloor(a * 255) * 16777216
+    end,
+    ImDrawListAddRectFilled = function(_, x, y, right, bottom, color)
+        countDraw()
+        H.assert(H.type(color) == "number" and right >= x and bottom >= y, "Invalid filled rectangle")
+        ui.record("rect", "", x, y, right - x, bottom - y)
+    end,
+    ImDrawListAddCircleFilled = function(_, x, y, radius)
+        countDraw()
+        ui.record("circle", "", x - radius, y - radius, radius * 2, radius * 2)
+    end,
+    ImDrawListAddText = function(_, a, b, c, d, text, wrap)
+        countDraw()
+        local x, y = text and b or a, text and c or b
+        local value = text or d
+        H.tblInsert(frameTexts, value)
+        ui.record("text", value, x, y, ui.measure(value, wrap))
+    end,
+    SetNextWindowPos = function(x, y, cond)
+        countDraw()
+        ui.positionCondition = cond
+        ui.setPosition = true
         imguiNextWinX = H.tonumber(x) or 0.0
         imguiNextWinY = H.tonumber(y) or 0.0
     end,
@@ -1686,20 +1782,40 @@ local imguiCore = {
         imguiNextWinW = H.tonumber(w) or 400.0
         imguiNextWinH = H.tonumber(h) or 300.0
     end,
+    SetNextWindowSizeConstraints = function()
+        countDraw()
+    end,
+    AlignTextToFramePadding = function()
+        countDraw()
+    end,
+    SetNextItemWidth = function(width)
+        countDraw()
+        ui.itemWidth = width
+    end,
     SetNextWindowBgAlpha = function()
         countDraw()
     end,
-    PushStyleVar = function()
+    PushStyleVar = function(key, x, y)
         countDraw()
+        H.tblInsert(ui.styles, { ui.padX, ui.padY, ui.spaceX, ui.spaceY })
+        if key == sbImGuiStyleVar.WindowPadding then ui.padX, ui.padY = x, y end
+        if key == sbImGuiStyleVar.ItemSpacing then ui.spaceX, ui.spaceY = x, y end
+        ui.stack("styleVar", 1)
     end,
-    PopStyleVar = function()
+    PopStyleVar = function(n)
         countDraw()
+        ui.stack("styleVar", -(n or 1))
+        for _ = 1, n or 1 do
+            ui.padX, ui.padY, ui.spaceX, ui.spaceY = H.unpack(H.tblRemove(ui.styles))
+        end
     end,
     PushStyleColor = function()
         countDraw()
+        ui.stack("styleColor", 1)
     end,
-    PopStyleColor = function()
+    PopStyleColor = function(n)
         countDraw()
+        ui.stack("styleColor", -(n or 1))
     end,
     PushTextWrapPos = function()
         countDraw()
@@ -1721,13 +1837,21 @@ local imguiCore = {
     end,
     Begin = function(name, pOpenOrFlags)
         countDraw()
+        ui.stack("window", 1)
         H.tblInsert(frameWindows, H.tostring(name or ""))
-        imguiWinX = imguiNextWinX
-        imguiWinY = imguiNextWinY
+        local id = name:match("###(.+)$") or name
+        local previous = ui.saved[id]
+        if ui.setPosition and (not previous or ui.positionCondition == sbImGuiCond.Always) then
+            imguiWinX, imguiWinY = imguiNextWinX, imguiNextWinY
+        else
+            imguiWinX, imguiWinY = previous and previous.x or 0, previous and previous.y or 0
+        end
+        ui.saved[id], ui.setPosition = { x = imguiWinX, y = imguiWinY }, false
         imguiWinW = imguiNextWinW
         imguiWinH = imguiNextWinH
-        imguiCursorX = 8.0
-        imguiCursorY = 8.0
+        if name:find("Studio") and ui.studioWidth then imguiWinW = ui.studioWidth end
+        ui.record("window", name, imguiWinX, imguiWinY, imguiWinW, imguiWinH)
+        imguiCursorX, imguiCursorY = ui.padX, ui.padY
         if H.type(pOpenOrFlags) == "boolean" then
             return true, pOpenOrFlags
         end
@@ -1735,6 +1859,7 @@ local imguiCore = {
     end,
     End = function()
         countDraw()
+        ui.stack("window", -1)
     end,
     BeginChild = function()
         countDraw()
@@ -1745,28 +1870,46 @@ local imguiCore = {
     end,
     BeginTabBar = function()
         countDraw()
+        ui.stack("tabBar", 1)
         return true
     end,
     EndTabBar = function()
         countDraw()
+        ui.stack("tabBar", -1)
     end,
-    BeginTabItem = function(_, pOpen)
+    BeginTabItem = function(label)
         countDraw()
-        if H.type(pOpen) == "boolean" then
-            return true, pOpen
-        end
-        return true
+        local key = label:match("###(.+)$") or label
+        local selected = ui.tab == key or (not ui.tab and ui.firstTab)
+        ui.firstTab = false
+        if selected then ui.stack("tabItem", 1) end
+        return selected
     end,
     EndTabItem = function()
         countDraw()
+        ui.stack("tabItem", -1)
+    end,
+    BeginDisabled = function(disabled)
+        countDraw()
+        local count = disabled ~= false and 1 or 0
+        H.tblInsert(ui.disabledStack, count)
+        ui.disabled = ui.disabled + count
+        ui.stack("disabled", 1)
+    end,
+    EndDisabled = function()
+        countDraw()
+        ui.stack("disabled", -1)
+        ui.disabled = ui.disabled - H.tblRemove(ui.disabledStack)
     end,
     Text = function(text)
         countDraw()
         H.tblInsert(frameTexts, H.tostring(text or ""))
+        ui.item("label", text, ui.measure(text))
     end,
     TextWrapped = function(text)
         countDraw()
         H.tblInsert(frameTexts, H.tostring(text or ""))
+        ui.item("label", text, ui.measure(text, imguiWinW - imguiCursorX - ui.padX))
     end,
     TextDisabled = function(text)
         countDraw()
@@ -1789,9 +1932,9 @@ local imguiCore = {
         frameColorButtons = frameColorButtons + 1
         return false
     end,
-    Button = function()
+    Button = function(label, w, h)
         countDraw()
-        return false
+        return ui.item("button", label, w, h) == true
     end,
     SmallButton = function()
         countDraw()
@@ -1801,21 +1944,35 @@ local imguiCore = {
         countDraw()
         return false
     end,
-    Checkbox = function(_, val)
+    Checkbox = function(label, val)
         countDraw()
-        return val == true, false
+        local width = ui.measure((label:gsub("##.*", ""))) + ui.font + 14
+        local input = ui.item("checkbox", label, width)
+        if input == nil then return val, false end
+        return input, input ~= val
     end,
-    Combo = function(_, currentIdx)
+    Combo = function(label, currentIdx, choices, count)
         countDraw()
-        return H.tonumber(currentIdx) or 0, false
+        H.assert(currentIdx >= 0 and currentIdx < count and count == #choices, "Invalid combo index")
+        local input = ui.item("combo", label)
+        if input == nil then return currentIdx, false end
+        H.assert(input >= 0 and input < count, "Outside combo list")
+        return input, input ~= currentIdx
     end,
     InputText = function(_, text)
         countDraw()
         return H.tostring(text or ""), false
     end,
-    InputTextWithHint = function(_, _, text)
+    InputTextWithHint = function(label, _, text, size, flags)
         countDraw()
-        return H.tostring(text or ""), false
+        local input = ui.item("input", label) or text
+        H.assert(#input < size, "Input exceeds CET buffer")
+        if flags == 32 then
+            local enter = ui.input.enter == true
+            ui.input.enter = nil
+            return input, enter
+        end
+        return input, input ~= text
     end,
     InputFloat = function(_, val)
         countDraw()
@@ -1825,9 +1982,11 @@ local imguiCore = {
         countDraw()
         return H.mathFloor(H.tonumber(val) or 0), false
     end,
-    SliderFloat = function(_, val)
+    SliderFloat = function(label, val)
         countDraw()
-        return H.tonumber(val) or 0.0, false
+        local input = ui.item("slider", label)
+        if input == nil then return val, false end
+        return input, input ~= val
     end,
     SliderInt = function(_, val)
         countDraw()
@@ -1839,8 +1998,10 @@ local imguiCore = {
     Spacing = function()
         countDraw()
     end,
-    SameLine = function()
+    SameLine = function(offset, spacing)
         countDraw()
+        imguiCursorX = offset and offset > 0 and offset or ui.previous.x + (spacing or ui.spaceX)
+        imguiCursorY = ui.previous.y
     end,
     NewLine = function()
         countDraw()
@@ -1850,26 +2011,9 @@ local imguiCore = {
     end,
 }
 
-local imguiFallbackCache = {}
 local sbImGui = H.setmetatable(imguiCore, {
     __index = function(_, key)
-        local fn = imguiFallbackCache[key]
-        if not fn then
-            local ks = H.tostring(key)
-            if H.strSub(ks, 1, 3) == "Get" or H.strSub(ks, 1, 4) == "Calc" then
-                fn = function()
-                    countDraw()
-                    return 0, 0
-                end
-            else
-                fn = function()
-                    countDraw()
-                    return false
-                end
-            end
-            imguiFallbackCache[key] = fn
-        end
-        return fn
+        H.error("Unsupported ImGui call: " .. key)
     end,
 })
 
@@ -3961,7 +4105,7 @@ local function populateSandboxEnv()
     sbEnv.registerInput = sbRegisterInput
     sbEnv.GetVersion = sbGetVersion
     sbEnv.GetMod = sbGetMod
-    sbEnv.GetDisplayResolution = function() return 1920, 1080 end
+    sbEnv.GetDisplayResolution = function() return ui.displayWidth or 1920, ui.displayHeight or 1080 end
     sbEnv.ModArchiveExists = function() return false end
 
     sbEnv.ImGui = sbImGui
@@ -3970,6 +4114,8 @@ local function populateSandboxEnv()
     sbEnv.ImGuiStyleVar = sbImGuiStyleVar
     sbEnv.ImGuiCol = sbImGuiCol
     sbEnv.ImGuiColorEditFlags = sbImGuiColorEditFlags
+    sbEnv.ImGuiTabItemFlags = { SetSelected = 2 }
+    sbEnv.ImGuiInputTextFlags = { EnterReturnsTrue = 32, Password = 1024 }
 
     -- RED4 Types, Enums & Game Globals
     sbEnv.Vector4 = Vector4
@@ -4137,6 +4283,11 @@ end
 
 local function handleTick(args)
     local opts = H.type(args) == "table" and args or {}
+    local controls = opts.ui or {}
+    ui.capture = opts.ui ~= nil
+    ui.displayWidth, ui.displayHeight = controls.displayWidth, controls.displayHeight
+    ui.font, ui.studioWidth = controls.fontSize or 16, controls.studioWidth
+    ui.input, ui.tab = controls.input or {}, controls.tab
     local delta = (H.type(opts.delta) == "number") and opts.delta or (1.0 / 60.0)
     local frames = (H.type(opts.frames) == "number") and H.mathMax(0, H.mathFloor(opts.frames)) or 1
     local doDraw = (opts.draw == nil) and true or (opts.draw == true)
@@ -4166,6 +4317,7 @@ local function handleTick(args)
         windowsDrawn = tickWindows,
         textsDrawn = tickTexts,
         colorButtonsDrawn = tickColorButtons,
+        uiTrace = doDraw and frames > 0 and ui.trace or markJsonArray({}),
         logs = drainLogs(),
     }
 end

@@ -8,8 +8,9 @@ import {
   createAgentSession,
   type AgentSession
 } from "@earendil-works/pi-coding-agent";
-import type { OpenAiDecisionRouter } from "../decisions/openai-decisions.js";
+import { isBlackwallDiscussion, type OpenAiDecisionRouter } from "../decisions/openai-decisions.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
+import type { ModActionResult } from "../schema/contracts.js";
 import {
   FORBIDDEN_HOST_SYSTEM_TOOLS,
   assertZeroHostSystemTools,
@@ -31,6 +32,8 @@ export interface PiGameAgentOptions {
   openAiApiKey?: string;
   openAiModelId?: string;
 }
+
+type GameOutcome = Pick<ModActionResult, "ok" | "worldFact">;
 
 export class PiGameAgent {
   private readonly options: PiGameAgentOptions;
@@ -121,7 +124,7 @@ export class PiGameAgent {
     return this.session.getActiveToolNames();
   }
 
-  async executePlayerIntent(utterance: string): Promise<string> {
+  async executePlayerIntent(utterance: string): Promise<GameOutcome> {
     await this.start();
     if (!this.options.openAiApiKey || !this.session) {
       return this.executeDeterministicFastTrack(utterance);
@@ -129,22 +132,23 @@ export class PiGameAgent {
 
     await this.session.prompt(utterance);
     const rawAssistantText = this.session.getLastAssistantText() ?? "";
-    return this.options.decisionRouter.isolateWorldOutcome(
-      rawAssistantText,
-      "摩羯已顺着神经回路同步改写了宿主的系统状态。"
-    );
+    return {
+      ok: Boolean(rawAssistantText.trim()),
+      worldFact: await this.options.decisionRouter.isolateWorldOutcome(rawAssistantText, "还没有收到明确的行动结果。")
+    };
   }
 
-  async executeDeterministicFastTrack(utterance: string): Promise<string> {
+  async executeDeterministicFastTrack(utterance: string): Promise<GameOutcome> {
+    if (isBlackwallDiscussion(utterance)) return { ok: false, worldFact: "没有执行黑墙操作。" };
     const tools = new Map(
       createCyberpunkGameTools(this.options.bridge).map((tool) => [tool.name, tool])
     );
-    const text = utterance.toLowerCase();
+    const text = utterance.trim().toLowerCase();
 
     const hasPulseIntent =
-      /黑墙脉冲|脉冲.*黑墙|blackwall\s*pulse|(?:释放|发动|开启|激活|触发|放个|来一发).*黑墙|黑墙.*(?:清场|秒杀|吞噬|抹除|爆发|扫清)/.test(
-        text
-      );
+      /(?:^|[，,]\s*)(?:黑墙(?:网关)?脉冲|blackwall\s*pulse)(?:\s*\d{1,2}\s*(?:米|m))?[。！!]*$/.test(text) ||
+      /(?:释放|施放|发动|开启|激活|触发|放个|使用|来一发).*黑墙|黑墙.*(?:清场|秒杀|吞噬|抹除|爆发|扫清)/.test(text) ||
+      /\b(?:fire|activate|trigger|use|launch)\b.*blackwall/.test(text);
     const matchedBlackwallGear: string[] = [];
     if (/篇章|\bcanto\b|黑墙接入仓|黑墙义体/.test(text)) {
       matchedBlackwallGear.push("篇章");
@@ -158,49 +162,40 @@ export class PiGameAgent {
 
     if (matchedBlackwallGear.length > 0 && (!hasPulseIntent || /给我|来把|来一件|刷|背包|配一套|装备/.test(text))) {
       const giveTool = tools.get("cp2077_give_item")!;
-      const facts: string[] = [];
+      const results: GameOutcome[] = [];
       for (const gear of matchedBlackwallGear) {
-        const res = await giveTool.invoke({ item: gear, quantity: 1 });
-        facts.push(res.worldFact);
+        results.push(await giveTool.invoke({ item: gear, quantity: 1 }));
       }
-      return facts.join(" ");
+      return { ok: results.every((result) => result.ok), worldFact: results.map((result) => result.worldFact).join(" ") };
     }
 
-    if (hasPulseIntent || /黑墙|\bblackwall\b/.test(text)) {
+    if (hasPulseIntent) {
       const radiusMatch = text.match(/(\d{1,2})\s*(?:米|m\b)/);
       const radiusMeters = radiusMatch ? Math.max(5, Math.min(50, Number(radiusMatch[1]))) : 20;
-      const res = await tools.get("cp2077_blackwall_pulse")!.invoke({ radiusMeters });
-      return res.worldFact;
+      return tools.get("cp2077_blackwall_pulse")!.invoke({ radiusMeters });
     }
 
     if (/清.*通缉|通缉.*清|消星|消.*通缉|抹.*通缉/.test(text)) {
-      const res = await tools.get("cp2077_set_wanted_level")!.invoke({ stars: 0 });
-      return res.worldFact;
+      return tools.get("cp2077_set_wanted_level")!.invoke({ stars: 0 });
     }
     if (/回血|补血|加满血|治疗/.test(text)) {
-      const res = await tools.get("cp2077_modify_vital")!.invoke({ healthPercent: 100, restoreStamina: true });
-      return res.worldFact;
+      return tools.get("cp2077_modify_vital")!.invoke({ healthPercent: 100, restoreStamina: true });
     }
     if (/加点钱|给点钱|刷.*钱|欧金/.test(text)) {
       const amountMatch = text.match(/(\d{2,7})/);
       const amount = amountMatch ? Number(amountMatch[1]) : 50000;
-      const res = await tools.get("cp2077_add_eddies")!.invoke({ amount });
-      return res.worldFact;
+      return tools.get("cp2077_add_eddies")!.invoke({ amount });
     }
     if (/叫车|召唤.*车|来辆车|石中剑|草薙|保时捷/.test(text)) {
-      const res = await tools.get("cp2077_spawn_vehicle")!.invoke({ vehicle: utterance });
-      return res.worldFact;
+      return tools.get("cp2077_spawn_vehicle")!.invoke({ vehicle: utterance });
     }
     if (/下雨|晴天|酸雨|沙尘暴/.test(text)) {
-      const res = await tools.get("cp2077_set_time_weather")!.invoke({ weather: utterance });
-      return res.worldFact;
+      return tools.get("cp2077_set_time_weather")!.invoke({ weather: utterance });
     }
     if (/武士刀|觉|尽忠丸|3516|远地点|斯安威斯坦/.test(text)) {
-      const res = await tools.get("cp2077_give_item")!.invoke({ item: utterance, quantity: 1 });
-      return res.worldFact;
+      return tools.get("cp2077_give_item")!.invoke({ item: utterance, quantity: 1 });
     }
-    const state = await tools.get("cp2077_get_player_state")!.invoke({});
-    return state.worldFact;
+    return tools.get("cp2077_get_player_state")!.invoke({});
   }
 
   dispose(): void {

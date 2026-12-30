@@ -51,7 +51,9 @@ if (existsSync(path.join(repoRoot, "voices", "README.md"))) {
 }
 writeFileSync(path.join(hostStageRoot, "models", ".gitkeep"), "");
 
-cpSync(path.join(hostDir, "package.json"), path.join(hostStageRoot, "host", "package.json"));
+for (const manifest of ["package.json", "package-lock.json"]) {
+  cpSync(path.join(hostDir, manifest), path.join(hostStageRoot, "host", manifest));
+}
 cpSync(path.join(hostDir, "dist"), path.join(hostStageRoot, "host", "dist"), { recursive: true });
 
 for (const scriptName of [
