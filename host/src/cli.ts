@@ -474,6 +474,11 @@ async function main(): Promise<void> {
       openAiKeyConfigured: Boolean(process.env.OPENAI_API_KEY),
       agentModel: resolvedAgentModel,
       gameDiscovery: paths,
+      setupHints: [
+        ...(!process.env.OPENAI_API_KEY ? ["在 Host 目录的 .env 中配置 OPENAI_API_KEY 以启用在线对话。"] : []),
+        ...(!paths.gameDir ? ["未找到游戏目录。请检查游戏安装或配置 CAPRICORN_GAME_DIR。"] : []),
+        ...(!voiceStatus.ready ? ["声纹未启用，保留基础语音。需要时运行 scripts/setup-host.cmd --voice 并准备模型。"] : [])
+      ],
       defaultProxyMode: "direct",
       detectedSystemProxyWhenEnabled: {
         source: systemProxy.source,
