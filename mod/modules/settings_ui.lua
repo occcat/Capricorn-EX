@@ -3,7 +3,7 @@ local i18n = require("modules/i18n")
 local M = {
     nativeSettings = nil,
     optionRefs = {},
-    previewIndex = 1,
+    previewIndex = 0,
     draftCustomProxy = "",
     draftPrompt = ""
 }
@@ -276,11 +276,10 @@ function M.setupNativeSettings(config, hud)
         i18n.t("btn_preview"),
         45,
         function()
-            M.previewIndex = (M.previewIndex % #ANIM_LIST) + 1
-            local picked = ANIM_LIST[M.previewIndex]
-            config.values.previewAnimation = picked
-            config.save()
-            hud.triggerPreview(picked, os.clock())
+            repeat
+                M.previewIndex = (M.previewIndex % #ANIM_LIST) + 1
+            until hud.canPreview(ANIM_LIST[M.previewIndex], config.values)
+            hud.triggerPreview(ANIM_LIST[M.previewIndex])
         end
     )
 
@@ -477,7 +476,7 @@ function M.drawStudioWindow(config, hud, hostState)
                 ImGui.Text("点击实时预览 9 种程序化动画状态：")
                 for i, stateName in ipairs(ANIM_LIST) do
                     if ImGui.Button(stateName, 102, 26) then
-                        hud.triggerPreview(stateName, ImGui.GetTime())
+                        hud.triggerPreview(stateName)
                     end
                     if i % 4 ~= 0 and i < #ANIM_LIST then
                         ImGui.SameLine()

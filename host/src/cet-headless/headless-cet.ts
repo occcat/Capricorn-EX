@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(MODULE_DIR, "../../..");
@@ -89,7 +90,25 @@ export interface CetTickOptions {
   delta?: number;
   frames?: number;
   draw?: boolean;
+  ui?: {
+    displayWidth?: number;
+    displayHeight?: number;
+    fontSize?: number;
+    studioWidth?: number;
+    tab?: string;
+    input?: Record<string, string | number | boolean>;
+  };
 }
+
+const UiTraceSchema = z.array(z.object({
+  kind: z.string(),
+  label: z.string(),
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+  disabled: z.boolean()
+}));
 
 export interface CetTickResult {
   simTimeSec: number;
@@ -97,6 +116,7 @@ export interface CetTickResult {
   windowsDrawn: string[];
   textsDrawn: string[];
   colorButtonsDrawn: number;
+  uiTrace: z.infer<typeof UiTraceSchema>;
   logs: string[];
 }
 
@@ -248,6 +268,7 @@ export class HeadlessCetSimulator {
     if (opts?.draw !== undefined) {
       args.draw = opts.draw;
     }
+    if (opts?.ui) args.ui = opts.ui;
 
     const raw = await this.sendCommand("tick", args);
     const record = asRecord(raw, "tick");
@@ -257,6 +278,7 @@ export class HeadlessCetSimulator {
       windowsDrawn: asStringArray(record.windowsDrawn, "tick.windowsDrawn"),
       textsDrawn: asStringArray(record.textsDrawn, "tick.textsDrawn"),
       colorButtonsDrawn: asNumber(record.colorButtonsDrawn, "tick.colorButtonsDrawn"),
+      uiTrace: UiTraceSchema.parse(record.uiTrace),
       logs: asStringArray(record.logs, "tick.logs"),
     };
   }

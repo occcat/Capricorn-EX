@@ -247,7 +247,7 @@ describe("Blackwall Codex, Pulse, Lua Code Mode & Persona Isolation — Headless
     expect(world.inventory["Items.BlackWallProgram"]).toBe(1);
   });
 
-  it("executes cp2077_blackwall_pulse with hostile-only IFF, zero civilian or out-of-range casualties, and renders CAPRI // BLACKWALL_BREACH", async () => {
+  it("executes cp2077_blackwall_pulse with hostile-only IFF, zero civilian or out-of-range casualties, and renders the localized breach state", async () => {
     const harness = createHarness();
     await harness.sim.start();
 
@@ -331,9 +331,8 @@ describe("Blackwall Codex, Pulse, Lua Code Mode & Persona Isolation — Headless
 
     // Advance one deterministic frame with draw=true so HUD picks up blackwall_breach and draws text
     const frame = await harness.sim.tick({ delta: 0.06, frames: 1, draw: true });
-    expect(
-      frame.textsDrawn.some((text) => text.includes("CAPRI // BLACKWALL_BREACH"))
-    ).toBe(true);
+    expect(frame.logs).toEqual([]);
+    expect(frame.textsDrawn).toContain("CAPRI  //  黑墙侵蚀");
 
     const world = await harness.sim.getWorld();
     const agentOne = world.npcs.find((npc) => npc.entityId === 7101);

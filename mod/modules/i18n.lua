@@ -4,6 +4,30 @@ local M = {
 
 local STRINGS = {
     zh = {
+        anim_idle = "待机",
+        anim_listening = "聆听",
+        anim_speaking = "说话",
+        anim_thinking = "思考",
+        anim_playful = "俏皮",
+        anim_teasing = "调侃",
+        anim_combat_high = "战斗",
+        anim_swarm_eyes = "多眼真身",
+        anim_blackwall_breach = "黑墙侵蚀",
+        route_DIRECT = "直连",
+        route_SYSTEM = "系统代理",
+        ["route_SYSTEM (DIRECT)"] = "系统直连",
+        route_CUSTOM = "自定义代理",
+        link_offline = "Host 离线",
+        link_unavailable = "Host 在线",
+        link_connecting = "Live 连接中",
+        link_ready = "Live 在线",
+        link_error = "Live 断开",
+        hud_preview = "动画预览",
+        hud_preview_hint = "4 秒后自动返回。",
+        hud_listening = "我在听…",
+        hud_offline = "启动 Capricorn-EX Host 即可连接。",
+        hud_idle = "喂，别发呆呀，夜之城可不会等你。",
+        hud_player = "你  /  ",
         tab_title = "Capricorn-EX (摩羯)",
         sub_core = "核心与语音交互",
         sub_proxy = "网络代理 (OpenAI API)",
@@ -55,6 +79,30 @@ local STRINGS = {
         btn_clear_mem = "清空记忆"
     },
     en = {
+        anim_idle = "Idle",
+        anim_listening = "Listening",
+        anim_speaking = "Speaking",
+        anim_thinking = "Thinking",
+        anim_playful = "Playful",
+        anim_teasing = "Teasing",
+        anim_combat_high = "Combat",
+        anim_swarm_eyes = "Swarm Eyes",
+        anim_blackwall_breach = "Blackwall",
+        route_DIRECT = "Direct",
+        route_SYSTEM = "System",
+        ["route_SYSTEM (DIRECT)"] = "System direct",
+        route_CUSTOM = "Custom",
+        link_offline = "Host offline",
+        link_unavailable = "Host online",
+        link_connecting = "Connecting",
+        link_ready = "Live online",
+        link_error = "Live disconnected",
+        hud_preview = "Animation preview",
+        hud_preview_hint = "Preview ends after 4 seconds.",
+        hud_listening = "I'm listening…",
+        hud_offline = "Start Capricorn-EX Host to connect.",
+        hud_idle = "Hey, keep up. Night City won't wait for you.",
+        hud_player = "You  /  ",
         tab_title = "Capricorn-EX (Capri)",
         sub_core = "Core & Voice Interaction",
         sub_proxy = "Network Proxy (OpenAI API)",
@@ -110,6 +158,13 @@ local STRINGS = {
 function M.t(key)
     local tableForLang = STRINGS[M.lang] or STRINGS.zh
     return tableForLang[key] or STRINGS.zh[key] or key
+end
+
+function M.connection(hostState)
+    if not hostState.hostOnline then return M.t("link_offline") end
+    local live = hostState.studio.live
+    if live == "error" or live == "connecting" then return M.t("link_" .. live) end
+    return M.t("link_" .. live) .. "  ·  " .. M.t("route_" .. hostState.proxySummary)
 end
 
 return M

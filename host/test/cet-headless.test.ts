@@ -94,11 +94,13 @@ describe("HeadlessCetSimulator End-to-End CET Runtime & RED4 World Verification"
     const overlayResult = await harness.sim.setOverlay(true);
     expect(overlayResult.overlayOpen).toBe(true);
 
-    const frame = await harness.sim.tick({ delta: 0.05, frames: 1, draw: true });
+    const frame = await harness.sim.tick({ delta: 0.05, frames: 1, draw: true, ui: {} });
     expect(frame.windowsDrawn).toContain("##CapricornEX_RelicHUD");
     expect(frame.windowsDrawn).toContain("Capricorn-EX Studio (摩羯控制台)");
-    expect(frame.drawCalls).toBeGreaterThan(100);
-    expect(frame.colorButtonsDrawn).toBeGreaterThan(0);
+    expect(frame.logs).toEqual([]);
+    expect(frame.uiTrace.filter((item) => item.kind === "rect").length).toBeGreaterThan(8);
+    expect(frame.colorButtonsDrawn).toBe(0);
+    expect(frame.textsDrawn).toContain("CAPRI  //  待机");
   });
 
   it("enforces official CET LuaSandbox.cpp global allowlist, bytecode rejection, and relative filesystem jail", async () => {
