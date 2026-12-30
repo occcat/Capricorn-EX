@@ -8,6 +8,7 @@ import {
   createAgentSession,
   type AgentSession
 } from "@earendil-works/pi-coding-agent";
+import { actionIntent } from "../decisions/action-intent.js";
 import { isBlackwallDiscussion, type OpenAiDecisionRouter } from "../decisions/openai-decisions.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
 import type { ModActionResult } from "../schema/contracts.js";
@@ -126,7 +127,7 @@ export class PiGameAgent {
 
   async executePlayerIntent(utterance: string): Promise<GameOutcome> {
     await this.start();
-    if (!this.options.openAiApiKey || !this.session) {
+    if (actionIntent(utterance).kind !== "other" || !this.options.openAiApiKey || !this.session) {
       return this.executeDeterministicFastTrack(utterance);
     }
 
@@ -145,6 +146,29 @@ export class PiGameAgent {
     );
     const text = utterance.trim().toLowerCase();
 
+    const intent = actionIntent(text);
+    if (intent.kind === "cancel") return { ok: false, worldFact: "已经取消，没有执行操作。" };
+    if (intent.kind === "clarify") return { ok: false, worldFact: "金额未确认。要加或扣多少欧金？" };
+    if (intent.kind === "money") return tools.get("cp2077_add_eddies")!.invoke({ amount: intent.amount });
+    if (intent.kind === "balance" || intent.kind === "read") return tools.get("cp2077_get_player_state")!.invoke({});
+
+    const parts = text.split(/(?:[，,。；;]\s*)?(?:然后|再(?=给|帮|清|叫|补|回)|接着|并且|同时)/).map(part => part.trim());
+    if (parts.length > 1) {
+      if (parts.length > 4 || parts.some(part => !/清.*通缉|通缉.*清|消星|回血|补血|叫车|(?:给|塞|来).*(?:武士刀|尽忠丸|厄瑞玻斯)/.test(part))) {
+        return { ok: false, worldFact: "这几步我没听清，请分开说。" };
+      }
+      const results: GameOutcome[] = [];
+      for (const part of parts) {
+        const result = await this.executeDeterministicFastTrack(part);
+        results.push(result);
+        if (!result.ok) break;
+      }
+      return {
+        ok: results.every(result => result.ok),
+        worldFact: results.map(result => result.worldFact).join(" ") + (results.length < parts.length ? " 后续操作未执行。" : "")
+      };
+    }
+
     const hasPulseIntent =
       /(?:^|[，,]\s*)(?:黑墙(?:网关)?脉冲|blackwall\s*pulse)(?:\s*\d{1,2}\s*(?:米|m))?[。！!]*$/.test(text) ||
       /(?:释放|施放|发动|开启|激活|触发|放个|使用|来一发).*黑墙|黑墙.*(?:清场|秒杀|吞噬|抹除|爆发|扫清)/.test(text) ||
@@ -160,7 +184,7 @@ export class PiGameAgent {
       matchedBlackwallGear.push("黑墙网关");
     }
 
-    if (matchedBlackwallGear.length > 0 && (!hasPulseIntent || /给我|来把|来一件|刷|背包|配一套|装备/.test(text))) {
+    if (/给|来|塞|刷|配|装备|grant|give/i.test(text) && matchedBlackwallGear.length > 0 && (!hasPulseIntent || /给我|来把|来一件|刷|背包|配一套|装备/.test(text))) {
       const giveTool = tools.get("cp2077_give_item")!;
       const results: GameOutcome[] = [];
       for (const gear of matchedBlackwallGear) {
@@ -181,18 +205,13 @@ export class PiGameAgent {
     if (/回血|补血|加满血|治疗/.test(text)) {
       return tools.get("cp2077_modify_vital")!.invoke({ healthPercent: 100, restoreStamina: true });
     }
-    if (/加点钱|给点钱|刷.*钱|欧金/.test(text)) {
-      const amountMatch = text.match(/(\d{2,7})/);
-      const amount = amountMatch ? Number(amountMatch[1]) : 50000;
-      return tools.get("cp2077_add_eddies")!.invoke({ amount });
-    }
-    if (/叫车|召唤.*车|来辆车|石中剑|草薙|保时捷/.test(text)) {
+    if (/叫车|召唤.*车|来辆车|叫.*(?:石中剑|草薙|保时捷)/.test(text)) {
       return tools.get("cp2077_spawn_vehicle")!.invoke({ vehicle: utterance });
     }
-    if (/下雨|晴天|酸雨|沙尘暴/.test(text)) {
+    if (/(?:改|调|切|换|来场).*(?:下雨|晴天|酸雨|沙尘暴)/.test(text)) {
       return tools.get("cp2077_set_time_weather")!.invoke({ weather: utterance });
     }
-    if (/武士刀|觉|尽忠丸|3516|远地点|斯安威斯坦/.test(text)) {
+    if (/(?:给|来|塞|刷|配).*(?:武士刀|觉|尽忠丸|3516|远地点|斯安威斯坦)/.test(text)) {
       return tools.get("cp2077_give_item")!.invoke({ item: utterance, quantity: 1 });
     }
     return tools.get("cp2077_get_player_state")!.invoke({});
