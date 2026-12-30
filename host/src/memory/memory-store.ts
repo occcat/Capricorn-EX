@@ -113,19 +113,19 @@ export class ConversationMemoryStore {
   async clearIfNonceAdvanced(nonce: number): Promise<boolean> {
     await this.load();
     if (nonce <= this.lastClearNonce) return false;
+    await this.persist(nonce, []);
     this.lastClearNonce = nonce;
     this.entries = [];
-    await this.persist();
     return true;
   }
 
-  private async persist(): Promise<void> {
+  private async persist(lastClearNonce = this.lastClearNonce, entries = this.entries): Promise<void> {
     const dir = path.dirname(this.filePath);
     await mkdir(dir, { recursive: true });
     const tempPath = `${this.filePath}.${process.pid}.tmp`;
     await writeFile(
       tempPath,
-      JSON.stringify({ version: 1, lastClearNonce: this.lastClearNonce, entries: this.entries }, null, 2),
+      JSON.stringify({ version: 1, lastClearNonce, entries }, null, 2),
       "utf8"
     );
     await rename(tempPath, this.filePath);

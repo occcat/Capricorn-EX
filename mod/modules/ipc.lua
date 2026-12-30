@@ -1,15 +1,18 @@
 local jsonCodec = require("modules/json_codec")
 
-local M = {
-    hostToModPath = "ipc/host-to-mod.json",
-    modAckPath = "ipc/mod-ack.json",
-    telemetryPath = "ipc/telemetry.json",
-    lastSeqHandled = 0,
-    recentResults = {},
-    hostState = {
+local function emptyState()
+    return {
         hostOnline = false,
         lastUpdatedMs = 0,
         proxySummary = "DIRECT",
+        studio = {
+            live = "unavailable",
+            audioEnabled = false,
+            proxyRejected = false,
+            textPromptAck = 0,
+            textPromptResult = "idle",
+            clearMemoryAck = 0
+        },
         hud = {
             animation = "idle",
             glitchLevel = 0.0,
@@ -20,6 +23,14 @@ local M = {
             statusBadge = "RELIC STANDBY"
         }
     }
+end
+
+local M = {
+    hostToModPath = "ipc/host-to-mod.json",
+    modAckPath = "ipc/mod-ack.json",
+    telemetryPath = "ipc/telemetry.json",
+    recentResults = {},
+    hostState = emptyState()
 }
 
 local function readAll(path)
@@ -46,39 +57,62 @@ function M.writeTelemetry(snapshot)
     writeAll(M.telemetryPath, jsonCodec.encode(snapshot))
 end
 
-function M.pollAndExecute(actionExecutor)
-    local raw = readAll(M.hostToModPath)
-    local decoded = jsonCodec.decode(raw)
-    if type(decoded) ~= "table" then
+function M.pollAndExecute(actionExecutor, enabled)
+    local decoded = jsonCodec.decode(readAll(M.hostToModPath))
+    local now = os.time() * 1000
+    if type(decoded) ~= "table" or type(decoded.updatedAtMs) ~= "number" then
+        if M.hostState.hostOnline and now - M.hostState.lastUpdatedMs > 5000 then
+            M.hostState = emptyState()
+        end
         return
     end
 
-    M.hostState.hostOnline = decoded.hostOnline == true
-    M.hostState.proxySummary = type(decoded.proxySummary) == "string" and decoded.proxySummary or "DIRECT"
-    if type(decoded.hud) == "table" then
-        for k, v in pairs(decoded.hud) do
-            if M.hostState.hud[k] ~= nil then
-                M.hostState.hud[k] = v
+    if decoded.hostOnline ~= true or now - decoded.updatedAtMs > 5000 or decoded.updatedAtMs - now > 2000 then
+        if M.hostState.hostOnline then M.hostState = emptyState() end
+        return
+    end
+
+    local nextState = emptyState()
+    nextState.hostOnline = true
+    nextState.lastUpdatedMs = decoded.updatedAtMs
+    -- Older hosts included the full URL. Never echo it into an overlay.
+    local summary = type(decoded.proxySummary) == "string" and decoded.proxySummary or ""
+    nextState.proxySummary = summary == "SYSTEM (DIRECT)" and summary
+        or summary:match("^SYSTEM") or summary:match("^CUSTOM") or "DIRECT"
+    for _, section in ipairs({ "hud", "studio" }) do
+        if type(decoded[section]) == "table" then
+            for k, default in pairs(nextState[section]) do
+                if type(decoded[section][k]) == type(default) then
+                    nextState[section][k] = decoded[section][k]
+                end
             end
         end
     end
+    M.hostState = nextState
 
     local commands = decoded.commands
     if type(commands) ~= "table" then
         return
     end
 
+    if not M.lastSeqHandled then
+        local ack = jsonCodec.decode(readAll(M.modAckPath))
+        M.lastSeqHandled = ack and tonumber(ack.ackSeq) or 0
+    end
     local executedAny = false
     for _, cmd in ipairs(commands) do
         if type(cmd) == "table" and type(cmd.seq) == "number" and cmd.seq > M.lastSeqHandled then
-            local ok, outcome = pcall(actionExecutor, cmd.action, cmd.args or {})
+            local ok, outcome = false, nil
+            if enabled then
+                ok, outcome = pcall(actionExecutor, cmd.action, cmd.args or {})
+            end
             M.lastSeqHandled = cmd.seq
             executedAny = true
             local entry = {
                 seq = cmd.seq,
                 ok = ok and (type(outcome) == "table" and outcome.ok ~= false),
                 action = tostring(cmd.action or "unknown"),
-                worldFact = (ok and type(outcome) == "table" and outcome.worldFact) or "神经回路指令已在宿主侧执行。",
+                worldFact = (ok and type(outcome) == "table" and outcome.worldFact) or "指令未能执行。",
                 data = (ok and type(outcome) == "table" and outcome.data) or {}
             }
             table.insert(M.recentResults, entry)

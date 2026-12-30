@@ -21,11 +21,12 @@ export interface SystemProxyProbeDeps {
 
 export function normalizeHttpProxyUrl(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim() ?? "";
-  if (!trimmed) return undefined;
+  if (!trimmed || /[\s\\?#]/.test(trimmed)) return undefined;
   const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`;
   try {
     const parsed = new URL(withScheme);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    if (parsed.pathname !== "/" || parsed.port === "0") return undefined;
     return parsed.toString().replace(/\/$/, "");
   } catch {
     return undefined;
@@ -174,28 +175,37 @@ export class ProxyController {
   }
 
   get summaryBadge(): string {
-    if (this.current.mode === "direct") return "DIRECT";
-    if (!this.current.proxyUrl) return "SYSTEM (DIRECT)";
-    return `${this.current.mode.toUpperCase()} ${this.current.proxyUrl}`;
+    // This value also appears in the game overlay, IPC snapshots and CLI logs.
+    if (this.current.mode === "system" && !this.current.proxyUrl) return "SYSTEM (DIRECT)";
+    return this.current.mode.toUpperCase();
   }
 
-  async configure(mode: ProxyMode, customProxyUrl: string = ""): Promise<{ changed: boolean; resolved: ResolvedProxyConfig }> {
+  async configure(mode: ProxyMode, customProxyUrl: string = ""): Promise<{
+    changed: boolean;
+    rejected: boolean;
+    resolved: ResolvedProxyConfig;
+  }> {
     const next = await this.resolveConfig(mode, customProxyUrl);
+    if (next.mode === "custom" && !next.proxyUrl) {
+      return { changed: false, rejected: true, resolved: this.current };
+    }
     const changed =
       next.mode !== this.current.mode ||
       next.proxyUrl !== this.current.proxyUrl ||
       next.source !== this.current.source;
 
-    if (!changed) return { changed: false, resolved: this.current };
+    if (!changed) return { changed: false, rejected: false, resolved: this.current };
 
+    const dispatcher = next.proxyUrl ? new ProxyAgent(next.proxyUrl) : undefined;
+    const wsAgent = next.proxyUrl ? new HttpsProxyAgent(next.proxyUrl) : undefined;
     const previousDispatcher = this.dispatcher;
     this.current = next;
-    this.dispatcher = next.proxyUrl ? new ProxyAgent(next.proxyUrl) : undefined;
-    this.wsAgent = next.proxyUrl ? new HttpsProxyAgent(next.proxyUrl) : undefined;
+    this.dispatcher = dispatcher;
+    this.wsAgent = wsAgent;
     if (previousDispatcher) {
       void previousDispatcher.close().catch(() => undefined);
     }
-    return { changed: true, resolved: this.current };
+    return { changed: true, rejected: false, resolved: this.current };
   }
 
   wsAgentFor(targetUrl: string): HttpsProxyAgent<string> | undefined {

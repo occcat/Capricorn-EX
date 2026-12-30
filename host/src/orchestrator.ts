@@ -53,6 +53,8 @@ export class CapricornOrchestrator {
   private audioBridge: WinMmDuplexAudioBridge | undefined;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private activeTick: Promise<void> | undefined;
+  private controlPoll: Promise<void> | undefined;
+  private pttDown = false;
   private speakingHoldTimer: ReturnType<typeof setTimeout> | undefined;
   private soulMarkdown = "";
   private lastTextPromptNonce = 0;
@@ -99,6 +101,7 @@ export class CapricornOrchestrator {
 
   private emitProcessedVoiceSamples(samples24k: Float32Array, rawLevelHint = 0): void {
     const settings = this.bridge.settings;
+    if (!settings.enabled || !this.running) return;
     const shaped = this.relicDsp.processFloat32(samples24k, {
       enabled: settings.relicVoiceDsp !== false,
       animation: this.activeVoiceMood,
@@ -147,7 +150,13 @@ export class CapricornOrchestrator {
     this.lastTextPromptNonce = initial.settings.textPromptNonce;
     this.lastConfiguredVoice = initial.settings.voice;
     this.lastEnabledState = initial.settings.enabled;
-    await this.proxyController.configure(initial.settings.proxyMode, initial.settings.customProxyUrl);
+    const proxy = await this.proxyController.configure(initial.settings.proxyMode, initial.settings.customProxyUrl);
+    await this.memoryStore.clearIfNonceAdvanced(initial.settings.clearMemoryNonce);
+    this.bridge.startHeartbeat();
+    await this.bridge.updateStudio({
+      proxyRejected: proxy.rejected,
+      clearMemoryAck: initial.settings.clearMemoryNonce
+    });
 
     await this.bridge.updateHud(
       {
@@ -163,17 +172,43 @@ export class CapricornOrchestrator {
 
     if (this.options.enableNativeAudio) {
       this.audioBridge = new WinMmDuplexAudioBridge((base64Pcm) => {
-        const settings = this.bridge.settings;
-        if (!settings.enabled || settings.pickupMode === "text") return;
-        if (settings.pickupMode === "ptt" && !settings.pttPressed) return;
+        if (!this.micOpen()) return;
         this.liveClient?.appendInputAudioBase64(base64Pcm);
       });
-      this.audioBridge.start();
+      await this.bridge.updateStudio({ audioEnabled: this.audioBridge.start() });
     }
 
     this.pollTimer = setInterval(() => {
-      void this.tick();
+      // Keep the PTT release path independent of a slow Live reconnect or game command.
+      if (this.controlPoll) return;
+      if (this.activeTick) {
+        this.controlPoll = this.bridge.pollSettings().then(() => this.syncMic())
+          .catch(() => this.liveClient?.setInputMuted(true))
+          .finally(() => { this.controlPoll = undefined; });
+        return;
+      }
+      void this.tick().catch(() => {
+        console.warn("[Capricorn-EX] Sync interrupted. Retrying on next poll.");
+      });
     }, 120);
+  }
+
+  private micOpen(): boolean {
+    const settings = this.bridge.settings;
+    return this.running && settings.enabled && (settings.pickupMode === "vad" ||
+      (settings.pickupMode === "ptt" && settings.pttPressed && Math.abs(Date.now() - settings.updatedAtMs) < 2500));
+  }
+
+  private syncMic(): void {
+    const open = this.micOpen();
+    this.liveClient?.setInputMuted(!open);
+    const pressed = open && this.bridge.settings.pickupMode === "ptt";
+    if (pressed && !this.pttDown) {
+      this.voiceCloner.resetStream();
+      this.relicDsp.reset();
+      this.audioBridge?.flushPlayback();
+    }
+    this.pttDown = pressed;
   }
 
   async tick(): Promise<void> {
@@ -189,9 +224,15 @@ export class CapricornOrchestrator {
   private async runTickOnce(): Promise<void> {
     const polled = await this.bridge.pollInputs();
     const settings = polled.settings;
+    this.syncMic();
 
-    // 1. Hot-switch system/custom/direct proxy or base GPT-Live voice when toggled in Cyberpunk 2077
+    // Process a wipe before any new session can include the old memory block.
+    const cleared = await this.memoryStore.clearIfNonceAdvanced(settings.clearMemoryNonce);
     const proxyUpdate = await this.proxyController.configure(settings.proxyMode, settings.customProxyUrl);
+    await this.bridge.updateStudio({
+      proxyRejected: proxyUpdate.rejected,
+      clearMemoryAck: settings.clearMemoryNonce
+    });
     const voiceChanged = settings.voice !== this.lastConfiguredVoice;
     const enabledChanged = settings.enabled !== this.lastEnabledState;
     this.lastConfiguredVoice = settings.voice;
@@ -203,45 +244,40 @@ export class CapricornOrchestrator {
     if (voiceChanged) {
       this.voiceCloner.resetStream(settings.voice);
     }
-    if ((proxyUpdate.changed || voiceChanged || enabledChanged) && this.options.openAiApiKey) {
+    if ((proxyUpdate.changed || voiceChanged || enabledChanged || cleared) && this.options.openAiApiKey) {
       if (settings.enabled) {
         await this.connectLiveSession();
       } else {
         await this.liveClient?.close();
         this.liveClient = undefined;
+        await this.bridge.updateStudio({ live: "unavailable" });
       }
     }
 
-    // 2. Sync PTT mute gate & instant barge-in flush
-    if (settings.pickupMode === "ptt") {
-      this.liveClient?.setInputMuted(!settings.pttPressed);
-      if (settings.pttPressed) {
-        this.voiceCloner.resetStream();
-        this.relicDsp.reset();
-        this.audioBridge?.flushPlayback();
-      }
-    } else if (settings.pickupMode === "vad") {
-      this.liveClient?.setInputMuted(false);
+    if (!this.bridge.settings.enabled || !settings.enabled) {
+      this.lastTextPromptNonce = Math.max(this.lastTextPromptNonce, settings.textPromptNonce);
+      return;
     }
 
-    // 3. Handle one-click memory wipe from 2077 settings page
-    await this.memoryStore.clearIfNonceAdvanced(settings.clearMemoryNonce);
-
-    // 4. Handle in-game Studio text prompt
     if (settings.textPromptNonce > this.lastTextPromptNonce && settings.textPrompt.trim()) {
       this.lastTextPromptNonce = settings.textPromptNonce;
-      await this.handleUserUtterance(settings.textPrompt.trim(), null);
+      const result = await this.handleUserUtterance(settings.textPrompt.trim(), null).then(
+        (reply) => reply || this.liveClient?.isReady ? "accepted" as const : "unavailable" as const,
+        () => "failed" as const
+      );
+      await this.bridge.updateStudio({ textPromptAck: settings.textPromptNonce, textPromptResult: result });
     }
 
-    // 5. Handle proactive game events (combat, low HP, wanted stars)
-    if (polled.newEvents.length > 0) {
+    if (polled.newEvents.length > 0 && this.bridge.settings.enabled) {
       await this.handleGameEvents(polled.newEvents, settings.proactiveChatter);
     }
   }
 
   async handleUserUtterance(utterance: string, delegationId: string | null): Promise<string> {
+    if (!this.bridge.settings.enabled || !this.running) return "";
     const telemetry = this.bridge.telemetry;
     const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry);
+    if (!this.bridge.settings.enabled || !this.running) return "";
     this.activeVoiceMood = decision.animation;
     this.activeGlitchLevel = decision.glitchLevel;
 
@@ -307,6 +343,7 @@ export class CapricornOrchestrator {
     if (this.activeTick) {
       await this.activeTick.catch(() => undefined);
     }
+    await this.controlPoll;
     if (this.speakingHoldTimer) {
       clearTimeout(this.speakingHoldTimer);
       this.speakingHoldTimer = undefined;
@@ -322,6 +359,7 @@ export class CapricornOrchestrator {
 
   private async connectLiveSession(): Promise<void> {
     if (!this.options.openAiApiKey) return;
+    await this.bridge.updateStudio({ live: "connecting" });
     const memoryBlock = await this.memoryStore.formatPromptBlock("夜之城 偏好 武器 约定", 6);
     const instructions = [this.soulMarkdown.trim(), memoryBlock].filter(Boolean).join("\n\n");
 
@@ -334,6 +372,8 @@ export class CapricornOrchestrator {
       proxyController: this.proxyController,
       callbacks: {
         onStarted: () => {
+          this.syncMic();
+          void this.bridge.updateStudio({ live: "ready" });
           void this.bridge.updateHud(
             { statusBadge: "CAPRI // LIVE SYNC" },
             this.proxyController.summaryBadge
@@ -368,11 +408,9 @@ export class CapricornOrchestrator {
         onClientDelegation: async (delegationId, latestUserTranscript) => {
           await this.handleUserUtterance(latestUserTranscript || "查看宿主当前状态", delegationId);
         },
-        onError: (message) => {
-          void this.bridge.updateHud({
-            statusBadge: "RELIC LINK GLITCH",
-            captionSecondary: message.slice(0, 120)
-          });
+        onError: () => {
+          void this.bridge.updateStudio({ live: "error" });
+          void this.bridge.updateHud({ statusBadge: "RELIC LINK GLITCH" });
         }
       }
     });

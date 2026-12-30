@@ -82,6 +82,7 @@ export class GptLiveSessionClient {
       });
 
       ws.on("message", (data) => {
+        if (this.socket !== ws) return;
         let event: Record<string, unknown>;
         try {
           event = JSON.parse(data.toString()) as Record<string, unknown>;
@@ -149,11 +150,21 @@ export class GptLiveSessionClient {
       });
 
       ws.on("error", (err) => {
+        if (this.socket !== ws) return;
         this.options.callbacks.onError(err.message);
         if (!this.started) {
           clearTimeout(startupTimer);
           reject(err);
         }
+      });
+
+      ws.on("close", () => {
+        clearTimeout(startupTimer);
+        if (this.socket !== ws) return;
+        this.socket = undefined;
+        this.started = false;
+        this.options.callbacks.onError("Live disconnected");
+        reject(new Error("Live disconnected"));
       });
     });
   }
