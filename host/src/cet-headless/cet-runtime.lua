@@ -1839,13 +1839,14 @@ local imguiCore = {
         countDraw()
         ui.stack("window", 1)
         H.tblInsert(frameWindows, H.tostring(name or ""))
-        local previous = ui.saved[name]
+        local id = name:match("###(.+)$") or name
+        local previous = ui.saved[id]
         if ui.setPosition and (not previous or ui.positionCondition == sbImGuiCond.Always) then
             imguiWinX, imguiWinY = imguiNextWinX, imguiNextWinY
         else
             imguiWinX, imguiWinY = previous and previous.x or 0, previous and previous.y or 0
         end
-        ui.saved[name], ui.setPosition = { x = imguiWinX, y = imguiWinY }, false
+        ui.saved[id], ui.setPosition = { x = imguiWinX, y = imguiWinY }, false
         imguiWinW = imguiNextWinW
         imguiWinH = imguiNextWinH
         if name:find("Studio") and ui.studioWidth then imguiWinW = ui.studioWidth end

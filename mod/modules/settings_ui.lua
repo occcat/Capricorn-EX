@@ -2,6 +2,7 @@ local i18n = require("modules/i18n")
 
 local M = {
     optionRefs = {},
+    bounds = {},
     previewIndex = 0,
     draftPrompt = "",
     showProxy = false,
@@ -275,8 +276,11 @@ local function drawChat(config, hud, host)
     local available = ImGui.GetContentRegionAvail()
     local sendWidth = ImGui.CalcTextSize(i18n.t("btn_send")) + 34
     local inline = available - sendWidth > 11 * ImGui.GetTextLineHeight()
-    ImGui.SetNextItemWidth(inline and (available - sendWidth - 8) or available)
-    local draft, enter = ImGui.InputTextWithHint("###textPrompt", i18n.t("prompt_hint"),
+    local inputWidth = inline and (available - sendWidth - 8) or available
+    local hint = i18n.t("prompt_hint")
+    if ImGui.CalcTextSize(hint) + 22 > inputWidth then hint = i18n.t("prompt_short") end
+    ImGui.SetNextItemWidth(inputWidth)
+    local draft, enter = ImGui.InputTextWithHint("###textPrompt", hint,
         M.draftPrompt, 513, ImGuiInputTextFlags.EnterReturnsTrue)
     if draft ~= M.draftPrompt and not M.pending then M.sendStatus = nil end
     M.draftPrompt = draft
@@ -423,9 +427,13 @@ function M.drawStudioWindow(config, hud, host)
     local screenW, screenH = GetDisplayResolution()
     if screenW <= 0 or screenH <= 0 then return end
     local line = ImGui.GetTextLineHeight()
-    local width, height = math.max(472, line * 26), math.max(556, line * 33)
+    local width = math.min(screenW, math.max(472, line * 26))
+    local height = math.min(screenH, math.max(556, line * 33))
+    local margin = math.min(24, math.floor((screenW - width) / 2), math.floor((screenH - height) / 2))
+    local dockedLeft = config.values.hudAnchor == "top_left" or config.values.hudAnchor == "bottom_left"
+    ImGui.SetNextWindowPos(dockedLeft and (screenW - width - margin) or margin, margin, ImGuiCond.FirstUseEver)
     ImGui.SetNextWindowSizeConstraints(math.min(screenW, 300), math.min(screenH, 220), screenW, screenH)
-    ImGui.SetNextWindowSize(math.min(screenW, width), math.min(screenH, height), ImGuiCond.FirstUseEver)
+    ImGui.SetNextWindowSize(width, height, ImGuiCond.FirstUseEver)
     ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, 16, 14)
     ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, 9, 5)
     ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, 8, 8)
@@ -436,7 +444,12 @@ function M.drawStudioWindow(config, hud, host)
         ImGui.PushStyleColor(ImGuiCol[color[1]], color[2], color[3], color[4], color[5] or 1)
     end
 
-    if ImGui.Begin(i18n.t("studio_title") .. "###CapricornEXStudio") then
+    local title = i18n.t("studio_title")
+    if ImGui.CalcTextSize(title) + line + 40 > (M.bounds.width or width) then title = i18n.t("studio_short") end
+    local visible = ImGui.Begin(title .. "###CapricornEXStudio")
+    M.bounds.x, M.bounds.y = ImGui.GetWindowPos()
+    M.bounds.width, M.bounds.height = ImGui.GetWindowSize()
+    if visible then
         local available = ImGui.GetContentRegionAvail()
         local badge = i18n.connection(host)
         local toggleW = ImGui.CalcTextSize(i18n.t("label_enabled")) + ImGui.GetFrameHeight() + 12

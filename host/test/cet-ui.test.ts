@@ -37,12 +37,13 @@ describe("CET overlay layout and controls", () => {
             studioWidth, fontSize, tab: "hud", input: { studioPage: 2, preview_speaking: true }
           } });
           expect(frame.logs).toEqual([]);
+          const panel = frame.uiTrace.find((entry) => entry.label.endsWith("###CapricornEXStudio"))!;
           const buttons = frame.uiTrace.filter((entry) => entry.label.includes("###preview_"));
           expect(buttons).toHaveLength(9);
           for (const [index, button] of buttons.entries()) {
-            expect(button.x + button.width).toBeLessThanOrEqual(studioWidth - 16);
+            expect(button.x + button.width).toBeLessThanOrEqual(panel.x + studioWidth - 16);
             expect(button.height).toBeGreaterThan(fontSize);
-            expect(button.x).toBeGreaterThanOrEqual(16);
+            expect(button.x).toBeGreaterThanOrEqual(panel.x + 16);
             const previous = buttons[index - 1];
             if (!previous) continue;
             if (previous.y === button.y) expect(button.x).toBeGreaterThan(previous.x + previous.width);
@@ -52,6 +53,24 @@ describe("CET overlay layout and controls", () => {
         }
       }
     }
+  });
+
+  it("keeps a covered preview visible without moving the Studio or changing the saved anchor", async () => {
+    await sim.init();
+    await sim.setOverlay(true);
+    const ui = { displayWidth: 1280, displayHeight: 720, studioWidth: 300, fontSize: 24, tab: "hud" };
+    await sim.tick({ ui });
+    await sim.setNativeOption("HUD 停靠角落", 2);
+    const selected = await sim.tick({ ui: { ...ui, input: { studioPage: 2, preview_thinking: true } } });
+    const panel = selected.uiTrace.find((item) => item.label.endsWith("###CapricornEXStudio"))!;
+    expect(panel.label).toBe("摩羯控制台###CapricornEXStudio");
+    expect(selected.uiTrace[0]?.x).toBe(36);
+    const preview = await sim.tick({ delta: 0.1, ui });
+    expect(preview.logs).toEqual([]);
+    expect(preview.uiTrace[0]!.x).toBeGreaterThan(panel.x + panel.width);
+    expect(preview.uiTrace.find((item) => item.label === panel.label)).toEqual(panel);
+    expect((await bridge.pollSettings()).hudAnchor).toBe("top_left");
+    expect((await sim.tick({ delta: 4.1, ui })).uiTrace[0]?.x).toBe(36);
   });
 
   it("supports cancelling, expiring and confirming the wipe from both entry points", async () => {

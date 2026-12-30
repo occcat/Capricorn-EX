@@ -65,7 +65,7 @@ registerForEvent("onShutdown", function()
 end)
 
 registerForEvent("onDraw", function()
-    hud.draw(config.values, ipc.hostState, CapricornEX.overlayOpen)
+    hud.draw(config.values, ipc.hostState, CapricornEX.overlayOpen, settingsUi.bounds)
     if CapricornEX.overlayOpen then
         settingsUi.drawStudioWindow(config, hud, ipc.hostState)
     end

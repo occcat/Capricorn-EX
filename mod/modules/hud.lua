@@ -315,7 +315,7 @@ local function drawCard(settings, host, preview, nowSec, scale, padding, gap, li
     end
 end
 
-function M.draw(settings, host, overlayOpen)
+function M.draw(settings, host, overlayOpen, studio)
     local nowSec = ImGui.GetTime()
     if not M.previewUntilTime then M.previewUntilTime = nowSec + PREVIEW_SECONDS end
     local preview = nowSec < M.previewUntilTime and M.canPreview(M.previewState, settings)
@@ -342,12 +342,24 @@ function M.draw(settings, host, overlayOpen)
     local x = right and (displayW - margin - width) or margin
     local y = bottom and (displayH - margin - height) or margin
 
+    -- A preview should remain visible even if the editor now covers the selected corner.
+    if preview and overlayOpen and studio.x and x < studio.x + studio.width and x + width > studio.x
+        and y < studio.y + studio.height and y + height > studio.y then
+        local otherX = right and margin or displayW - width - margin
+        local otherY = bottom and margin or displayH - height - margin
+        if otherX >= studio.x + studio.width or otherX + width <= studio.x then
+            x = otherX
+        elseif otherY >= studio.y + studio.height or otherY + height <= studio.y then
+            y = otherY
+        end
+    end
+
     -- Permit temporary dragging in the editor. Dock again on any layout change or overlay close.
     if not overlayOpen or lastLayout.anchor ~= anchor or lastLayout.width ~= width or lastLayout.height ~= height
-        or lastLayout.displayW ~= displayW or lastLayout.displayH ~= displayH then
+        or lastLayout.x ~= x or lastLayout.y ~= y then
         ImGui.SetNextWindowPos(x, y, ImGuiCond.Always)
         lastLayout.anchor, lastLayout.width, lastLayout.height = anchor, width, height
-        lastLayout.displayW, lastLayout.displayH = displayW, displayH
+        lastLayout.x, lastLayout.y = x, y
     end
     ImGui.SetNextWindowSize(width, height, ImGuiCond.Always)
     local flags = ImGuiWindowFlags.NoTitleBar + ImGuiWindowFlags.NoResize + ImGuiWindowFlags.NoScrollbar
