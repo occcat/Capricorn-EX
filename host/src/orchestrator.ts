@@ -270,6 +270,7 @@ export class CapricornOrchestrator {
 
     // Process a wipe before any new session can include the old memory block.
     const cleared = await this.memoryStore.clearIfNonceAdvanced(settings.clearMemoryNonce);
+    if (cleared) this.piAgent.dispose();
     const proxyUpdate = await this.proxyController.configure(settings.proxyMode, settings.customProxyUrl);
     await this.bridge.updateStudio({
       proxyRejected: proxyUpdate.rejected,
@@ -337,11 +338,19 @@ export class CapricornOrchestrator {
       animation: "thinking", glitchLevel: 0, audioLevel: 0, speaker: "player",
       captionPrimary: "", captionSecondary: transcriptTail(utterance, 180)
     }, 4000);
+    const local = await this.memoryStore.managePreference(utterance);
+    if (local) {
+      if (local.refresh) {
+        this.piAgent.dispose();
+        if (this.options.openAiApiKey) await this.connectLiveSession();
+      }
+      return this.presentLocal(local, local.refresh ? null : delegationId);
+    }
     const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry);
     if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return cancelled;
     const intent = actionIntent(utterance);
-    const chat = decision.route === "chat_only" && delegationId === null &&
-      (intent.kind === "other" || intent.kind === "read" || intent.kind === "cancel");
+    const chat = decision.route === "chat_only" &&
+      (intent.kind === "other" || (delegationId === null && (intent.kind === "read" || intent.kind === "cancel")));
     if (chat && !this.liveClient?.isReady) {
       await this.refreshHud(true);
       return { result: "unavailable", reply: "" };
@@ -351,6 +360,8 @@ export class CapricornOrchestrator {
 
     await this.showActivity({ animation: decision.animation, glitchLevel: decision.glitchLevel }, 4000);
 
+    const context = chat ? await this.memoryStore.formatPromptBlock(utterance, 3) : "";
+    if (turn !== this.turn) return cancelled;
     if (decision.memoryCategory !== "none") {
       await this.memoryStore.record({
         category: decision.memoryCategory,
@@ -363,8 +374,8 @@ export class CapricornOrchestrator {
     if (chat) {
       if (!this.liveClient?.isReady) return { result: "unavailable", reply: "" };
       this.liveClient.appendThinking(
-        `宿主刚刚在脑内对你说：「${utterance}」。请严格以摩羯（Capri）的口吻开口回应。`,
-        null
+        [context, `宿主刚刚在脑内对你说：「${utterance}」。请严格以摩羯（Capri）的口吻开口回应。`].filter(Boolean).join("\n"),
+        delegationId
       );
       return { result: "accepted", reply: "" };
     }
@@ -394,6 +405,17 @@ export class CapricornOrchestrator {
     return receipt;
   }
 
+  private async presentLocal(response: { ok: boolean; reply: string }, delegationId: string | null): Promise<TurnReceipt> {
+    if (this.running && this.bridge.settings.enabled) {
+      await this.showActivity({
+        animation: "idle", glitchLevel: 0, speaker: "capri",
+        captionPrimary: response.reply, captionSecondary: ""
+      }, 6000);
+      this.liveClient?.appendCommentary(response.reply, delegationId);
+    }
+    return { result: response.ok ? "accepted" : "failed", reply: response.reply };
+  }
+
   async stop(): Promise<void> {
     this.running = false;
     if (this.micTimer) clearInterval(this.micTimer);
@@ -421,8 +443,7 @@ export class CapricornOrchestrator {
     this.turn += 1;
     this.interruptPlayback();
     await this.bridge.updateStudio({ live: "connecting" });
-    const memoryBlock = await this.memoryStore.formatPromptBlock("夜之城 偏好 武器 约定", 6);
-    const instructions = [this.soulMarkdown.trim(), memoryBlock].filter(Boolean).join("\n\n");
+    const instructions = this.soulMarkdown.trim();
 
     const nextClient = new GptLiveSessionClient({
       apiKey: this.options.openAiApiKey,

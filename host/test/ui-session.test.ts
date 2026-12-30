@@ -185,6 +185,7 @@ describe("Host and Studio feedback over real CET files", () => {
   async function loopback(sim: HeadlessCetSimulator) {
     const sessions: string[] = [];
     const events: string[] = [];
+    const thoughts: string[] = [];
     const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     cleanup.push(() => new Promise<void>((resolve) => wss.close(() => resolve())));
     await new Promise<void>((resolve) => wss.once("listening", resolve));
@@ -194,6 +195,7 @@ describe("Host and Studio feedback over real CET files", () => {
       socket.on("message", (frame) => {
         const event = JSON.parse(frame.toString()) as { type: string };
         events.push(event.type);
+        if (event.type === "session.thinking.append") thoughts.push(frame.toString());
         if (event.type === "session.start") {
           sessions.push(frame.toString());
           socket.send(JSON.stringify({ type: "session.started" }));
@@ -216,7 +218,7 @@ describe("Host and Studio feedback over real CET files", () => {
       if (!socket) throw new Error("No active session");
       socket.send(JSON.stringify({ type: `session.${type}.delta`, delta: text }));
     };
-    return { orchestrator, sessions, events, delta, wss };
+    return { orchestrator, sessions, events, thoughts, delta, wss };
   }
 
   it("recovers an unexpected close and ignores redelivered delegation IDs", async () => {
@@ -280,6 +282,51 @@ describe("Host and Studio feedback over real CET files", () => {
       }
     }, 60000);
   }
+
+  it("scopes temporary loadout advice, actual Live context and deletion to the chosen profile", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    const host = live.orchestrator;
+    await host.start();
+    const dispatch = vi.spyOn(host.bridge, "dispatchAction");
+    vi.spyOn(host.decisionRouter, "evaluateTurn").mockResolvedValue({
+      route: "chat_only", animation: "playful", glitchLevel: 0, memoryCategory: "none", source: "local-fallback"
+    });
+    const say = (text: string) => host.handleUserUtterance(text, null);
+    const context = async (query = "聊聊配装") => {
+      const n = live.thoughts.length;
+      await say(query);
+      await vi.waitFor(() => expect(live.thoughts.length).toBeGreaterThan(n));
+      return live.thoughts.at(-1)!;
+    };
+    await host.memoryStore.record({ category: "episode", summary: "来生酒吧的私人约定" });
+    expect(await say("我偏爱刀")).toContain("长期偏爱刀");
+    expect(await say("推荐配装")).toContain("武士刀");
+    expect(await context()).toContain("长期偏爱刀");
+    expect(await context("聊聊天气")).not.toMatch(/私人约定|偏爱刀/);
+    expect(await say("今天改用枪")).toContain("本次用枪");
+    expect(await say("推荐配装")).toContain("带枪");
+    expect(await context()).toContain("本次用枪");
+    expect(live.thoughts.at(-1)).not.toContain("偏爱刀");
+    const disk = new ConversationMemoryStore(path.join(h.sim.dataDir, "memories.json"));
+    expect((await disk.managePreference("查看配装偏好"))?.reply).toContain("偏爱刀");
+    expect(await say("恢复原偏好")).toContain("偏爱刀");
+    expect(await context()).toContain("长期偏爱刀");
+    expect(await say("切换档案 B")).toContain("没有配装偏好");
+    expect(await context("来生酒吧")).not.toContain("私人约定");
+    await say("记住我偏爱枪");
+    expect(await context()).not.toContain("偏爱刀");
+    expect(await say("切换档案 A")).toContain("偏爱刀");
+    expect(await context("来生酒吧")).toContain("私人约定");
+    await say("配装偏好改为枪");
+    expect(await say("推荐武器")).toContain("带枪");
+    await say("删除配装偏好");
+    expect(await say("推荐配装")).toContain("没有配装偏好");
+    expect(await context()).not.toMatch(/偏爱[枪刀]|本次用/);
+    expect(live.sessions.at(-1)).not.toMatch(/偏爱[枪刀]|私人约定/);
+    expect(await say("切换档案 B")).toContain("偏爱枪");
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 
   it("clears memory before the first Live handshake and refreshes an open session on wipe", async () => {
     const h = await setup();
