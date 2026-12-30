@@ -121,7 +121,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
       description: "Read the player's live Cyberpunk 2077 in-game telemetry: health, stamina, armor, eddies, district, wanted stars, combat status, active weapon, and current vehicle.",
       schema: Type.Object({}),
       handler: async () => {
-        const polled = await bridge.pollInputs();
+        const polled = await bridge.pollInputs(false);
         const t = polled.telemetry;
         const protocolSwitches = {
           allowBlackwall: polled.settings.allowBlackwall,
@@ -390,7 +390,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
         glitchLevel: Type.Optional(Type.Number({ minimum: 0, maximum: 3, default: 1.0 }))
       }),
       handler: async (args) => {
-        await bridge.pollInputs();
+        await bridge.pollInputs(false);
         const rawAnim = String(args.animation ?? "playful");
         const animation: AnimationState = ANIMATION_STATES.includes(rawAnim as AnimationState)
           ? (rawAnim as AnimationState)
@@ -431,7 +431,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
         )
       }),
       handler: async (args) => {
-        await bridge.pollInputs();
+        await bridge.pollInputs(false);
         if (!bridge.settings.allowBlackwall) {
           return {
             ok: false,
@@ -526,7 +526,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
         )
       }),
       handler: async (args) => {
-        await bridge.pollInputs();
+        await bridge.pollInputs(false);
         if (!bridge.settings.enableLuaCodeMode) {
           return {
             ok: false,

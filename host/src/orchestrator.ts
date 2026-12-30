@@ -4,6 +4,7 @@ import { PiGameAgent } from "./agent/pi-game-agent.js";
 import { actionIntent } from "./decisions/action-intent.js";
 import { OpenAiDecisionRouter } from "./decisions/openai-decisions.js";
 import { CetIpcBridge } from "./ipc/cet-ipc-bridge.js";
+import { ChatterPolicy } from "./live/chatter-policy.js";
 import { GptLiveSessionClient, transcriptTail } from "./live/gpt-live-client.js";
 import {
   LocalVoiceCloner,
@@ -32,13 +33,6 @@ export interface CapricornOrchestratorOptions {
   proxyProbeDeps?: SystemProxyProbeDeps;
   voiceBackend?: OnnxVoiceBackend;
 }
-
-const CHATTER_COOLDOWN_MS: Record<ChatterLevel, number> = {
-  off: Number.POSITIVE_INFINITY,
-  low: 90_000,
-  normal: 35_000,
-  chatty: 12_000
-};
 
 interface TurnReceipt {
   result: Exclude<StudioStatus["textPromptResult"], "idle">;
@@ -71,7 +65,7 @@ export class CapricornOrchestrator {
   private turn = 0;
   private soulMarkdown = "";
   private lastTextPromptNonce = 0;
-  private lastChatterAtMs = 0;
+  private readonly chatter = new ChatterPolicy();
   private lastConfiguredVoice = "";
   private lastEnabledState = true;
   private activeVoiceMood: AnimationState = "speaking";
@@ -321,7 +315,7 @@ export class CapricornOrchestrator {
       await this.bridge.updateStudio({ textPromptAck: settings.textPromptNonce, textPromptResult: result });
     }
 
-    if (polled.newEvents.length > 0 && this.bridge.settings.enabled) {
+    if (this.bridge.settings.enabled) {
       this.handleGameEvents(polled.newEvents, settings.proactiveChatter);
     }
   }
@@ -509,19 +503,15 @@ export class CapricornOrchestrator {
   }
 
   private handleGameEvents(events: readonly GameEvent[], chatterLevel: ChatterLevel): void {
-    const latest = events.find((event) => event.kind === "low_health") ??
-      events.find((event) => event.kind === "combat_enter" || event.kind === "wanted_change") ?? events.at(-1);
+    const quiet = this.pttDown || !this.liveClient?.isReady ||
+      (this.bridge.currentHud.speaker === "player" && Date.now() < this.motionUntilMs);
+    const latest = this.chatter.select(events, this.bridge.telemetry, chatterLevel, quiet);
     if (!latest) return;
-
     const summary = formatGameEventFact(latest);
-    this.liveClient?.appendThinking(summary, null);
-
-    if (latest.kind !== "low_health" && latest.kind !== "combat_enter" && latest.kind !== "wanted_change") return;
-    const cooldown = CHATTER_COOLDOWN_MS[chatterLevel];
-    const now = Date.now();
-    if (now - this.lastChatterAtMs < cooldown) return;
-    this.lastChatterAtMs = now;
-
+    if (latest.kind === "vehicle_enter") {
+      this.liveClient?.appendThinking(summary, null);
+      return;
+    }
     this.liveClient?.appendCommentary(summary, null);
   }
 }

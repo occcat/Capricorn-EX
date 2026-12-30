@@ -88,7 +88,7 @@ export class CetIpcBridge {
     return this.latestSettings;
   }
 
-  async pollInputs(): Promise<{
+  async pollInputs(consumeEvents = true): Promise<{
     telemetry: PlayerTelemetry;
     settings: ModSettings;
     newEvents: GameEvent[];
@@ -110,7 +110,7 @@ export class CetIpcBridge {
       this.nextSeq = Math.max(this.nextSeq, this.lastAckSeq + 1);
     }
 
-    const newEvents = this.latestTelemetry.events.filter((evt) => {
+    const newEvents = !consumeEvents ? [] : this.latestTelemetry.events.filter((evt) => {
       if (this.seenEventIds.has(evt.id)) return false;
       this.seenEventIds.add(evt.id);
       if (this.seenEventIds.size > 256) {

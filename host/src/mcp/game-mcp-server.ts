@@ -403,7 +403,7 @@ export class CyberpunkGameMcpServer {
     const maybePoll: unknown = Reflect.get(this.bridge, "pollInputs");
     if (typeof maybePoll === "function") {
       try {
-        await this.bridge.pollInputs();
+        await this.bridge.pollInputs(false);
       } catch {
         // Ignore transient poll errors in unit tests with mocked bridges.
       }
@@ -675,7 +675,7 @@ export class CyberpunkGameMcpServer {
     if (request.method === "resources/read") {
       const uri = String(request.params?.uri ?? "");
       if (uri === "cp2077://state/player") {
-        const polled = await this.bridge.pollInputs();
+        const polled = await this.bridge.pollInputs(false);
         return {
           jsonrpc: "2.0",
           id,

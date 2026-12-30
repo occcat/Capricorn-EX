@@ -81,6 +81,7 @@ export const PlayerTelemetrySchema = z.object({
   modSession: z.string().max(96).default(""),
   timestampMs: z.number().nonnegative().default(0),
   inGame: z.boolean().default(false),
+  inDialogue: z.boolean().default(false),
   inMenu: z.boolean().default(false),
   inCombat: z.boolean().default(false),
   health: z.number().default(100),
