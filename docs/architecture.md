@@ -64,8 +64,9 @@ flowchart LR
 
 - **单帧预算保护**：所有网络与音频 I/O 均在游戏进程外的 `host/` 完成；CET `onUpdate` 仅以 20Hz 消费本地 `ipc/` 队列、2Hz 输出玩家遥测快照。
 - **9 态程序化全息摩羯 HUD（`mod/modules/hud.lua`）**：基于 CET `sol_imgui` 受支持控件与色彩栈，在 `onDraw` 中绘制 `idle`、`listening`、`speaking`、`thinking`、`playful`、`teasing`、`combat_high`、第 4 集真身彩蛋 `swarm_eyes` 以及**第 9 态 `blackwall_breach`**：
-  - `blackwall_breach` 采用高对比黑曜石底框、7 列异步垂落闪烁的深红黑墙数据侵蚀流、高频错位的青红撕裂残影边框与中央高能猩红竖瞳裂隙，状态栏渲染 `CAPRI // BLACKWALL_BREACH`；当 `allowBlackwall = false` 时自动平滑回退为 `combat_high`。
-- **双入口设置同步（`mod/modules/settings_ui.lua`）**：优先挂载 `Native Settings UI` 主菜单 `Mods → Capricorn-EX` 17 项原生设置页（含「允许黑墙协议与侵蚀投影」与「启用语音 CET Lua Code Mode 沙箱」），同时内置 CET 控制台独立设置工作台兜底，配置变更实时双向写入 `ipc/` 通知 `host/`。
+  - HUD 按当前分辨率和字体计算停靠位置与字幕行数。标题、连接徽标与说话人标签随界面语言切换。禁用黑墙时，`blackwall_breach` 回退到 `combat_high`。
+  - Host 分别管理短暂动作、对话字幕与战斗警报的时限。Mod 以预览首个绘制帧为计时起点，4 秒后恢复当前状态。实际效果见 [界面验收记录](ui-review.md)。
+- **双入口设置同步（`mod/modules/settings_ui.lua`）** 由 Studio 和 Native Settings 共用默认值、枚举、范围与保存逻辑。原生菜单 `Mods → Capricorn-EX` 注册 17 项设置和预览、清空两个按钮。Studio 独立提供全部设置、文字对话与代理地址编辑。Host 通过 [本地 IPC](protocol-and-proxy.md) 返回状态和回执。
 
 ## 3. 语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙
 

@@ -55,11 +55,12 @@ powershell -ExecutionPolicy Bypass -File ../scripts/deploy-dev.ps1
 npm start
 ```
 
-### 2. 在游戏设置页配置代理（可选）并唤醒摩羯
+### 2. 在游戏内打开工作台并连接摩羯
 
-1. 进入《赛博朋克 2077》，打开 **主菜单 / 暂停菜单 → Mods → Capricorn-EX (摩羯)**（或按 CET 热键打开 **Capricorn-EX Studio** 窗口）。
-2. **网络代理默认不做任何配置（直连）**。如果你本机开启了 Clash / FlClash / v2rayN 等系统代理，只需在设置页打开 **「一键跟随系统代理」** 开关——Host 会立即读取系统代理并免重启热切换后续全部 OpenAI 请求。
-3. 在 CET 按键绑定中为 **「按住与摩羯说话 (Push-to-Talk)」** 绑定顺手的按键（或切到自由麦 VAD），对着麦克风说一句：
+1. 按 CET 热键打开 **Capricorn-EX Studio**。工作台包含「对话」「声音」「HUD」「代理」四页，不依赖 Native Settings。安装 Native Settings 后还可从 **主菜单或暂停菜单 → Mods → Capricorn-EX** 调整设置。
+2. 先看连接状态。**Host 离线**时启动宿主，**Host 在线**时可发本地游戏指令，**Live 在线**时可聊天。发送失败会保留草稿，重试前请先核对游戏状态。
+3. 默认直连。需要代理时打开「跟随系统代理」，或在「代理」页输入自定义地址并点击「应用代理」。Live 与 Decisions 会跟随切换。含凭据的地址会以明文存储在本机，详见 [代理与隐私](docs/protocol-and-proxy.md)。
+4. 在 CET 按键绑定中设置 **按住与摩羯说话 / Push-to-Talk**，也可在「声音」中改用自由麦或仅文字输入。选择仅文字输入时仍可播放语音回复。可用下面这句话试试。
 
 ```text
 喂，摩羯，条子追上来了！帮我把通缉清掉，再给我背包里塞一把趁手的武士刀！
@@ -77,7 +78,7 @@ npm start
 | **语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙** | 单次调用 `cp2077_lua_codemode` 即可组合 31 个 `capri.*` RED4 战术辅助 API（瘫痪监控、异常状态注入、斯安威斯坦时停、敌后背刺折跃、只读 TweakDB 自省等），由「宿主词法扫描 + CET `LuaSandbox.cpp` 词法遮蔽 + 50,000 步配额熔断」双层防火墙严密守护。 |
 | **原生 Skill Over MCP 渐进式战术手册供给** | Game MCP Server 原生暴露 `skill://capricorn-ex/{skillName}/SKILL.md` 资源与模板、带 `objective` 参数的 `prompts/*` 以及 `cp2077_read_skill` 工具，配合结构化 `recoveryHint` 自愈指引，让 `gpt-6.2-sol` 按需装载精确图鉴 ID 与沙箱红线，零试错一次命中。 |
 | **100% 纯游戏沙箱 Pi Agent + Decisions 人设输出隔离** | 显式以 `noTools: "builtin"` 启动 `@earendil-works/pi-coding-agent` 并配 `assertZeroHostSystemTools` 硬熔断断言，物理剥离 `bash`、`read`、`write` 等全部宿主机系统工具；工具层的 `Items.*`、`capri.*`、`BaseStatusEffect.*` 与错误码经 `PersonaIsolationGate` 净化为芯片体感事实后才交由摩羯转述。 |
-| **9 态程序化全息 Relic 动画 HUD + 无头 LuaJIT 2.1 四级测试** | 在 CET `onDraw` 周期内零帧率拖累绘制 9 种全息状态（含第 4 集「多眼真身」`swarm_eyes` 与第 9 态「黑墙侵蚀」`blackwall_breach`）；配套独立无头 LuaJIT 2.1 CET 仿真器与 24 场景隔离 `pi`（`gpt-6.2-sol`）A/B 盲测体系，内置原生设置页一键跟随系统代理。 |
+| **9 态程序化全息 Relic 动画 HUD + 无头 LuaJIT 2.1 四级测试** | 在 CET `onDraw` 周期内绘制 9 种全息状态（含第 4 集「多眼真身」`swarm_eyes` 与第 9 态「黑墙侵蚀」`blackwall_breach`）；配套独立无头 LuaJIT 2.1 CET 仿真器与 24 场景隔离 `pi`（`gpt-6.2-sol`）A/B 盲测体系，内置原生设置页一键跟随系统代理。 |
 
 ## Capricorn-EX 与传统方案的对比
 
@@ -115,7 +116,7 @@ flowchart TB
   Decisions -. "零代码符号注入" .-> Live
 ```
 
-1. **灵魂与实时语音层（`host/src/live/` + `SOUL.md`）**：维护 `wss://api.openai.com/v1/live/sessions` 长连接与 Windows WinMM 24kHz 双工音频流，按键说话（PTT）按下时在 5ms 内清空本地播放队列实现丝滑打断，实时向游戏内推送语音振幅与双语流式字幕。
+1. **灵魂与实时语音层（`host/src/live/` + `SOUL.md`）** 维护 `wss://api.openai.com/v1/live/sessions` 长连接与 Windows WinMM 24kHz 双工音频流。Host 检测到 PTT 按下后清空本地播放队列，并向游戏推送振幅、玩家输入和摩羯台词。界面支持中英文，字幕保留对话原文。
 2. **微决策与人设隔离层（`host/src/decisions/`）**：通过 `POST /v1/decisions`（`gpt-6-luna`）加本地确定性规则双保险，单次评估对话路由（纯闲聊 / 快轨指令 / Pi Agent 多步编排）、摩羯 9 态全息动画状态、Relic 故障等级与记忆沉淀分类，并对后台工具产出执行严格的人设防泄漏过滤（彻底拦截 `Items.*`、`capri.*`、`BaseStatusEffect.*`、`BLACKWALL_*` 等技术标识符）。
 3. **纯游戏大脑与 CET 桥接层（`host/src/agent/` + `host/src/mcp/` + `mod/`）**：Pi Agent（**默认行动模型 `gpt-6.2-sol`**）与标准 JSON-RPC 2.0 Game MCP Server 共享 13 个纯游戏动作工具（`cp2077_get_player_state`、`cp2077_lookup_codex`、`cp2077_give_item`、`cp2077_spawn_vehicle`、`cp2077_modify_vital`、`cp2077_add_eddies`、`cp2077_set_wanted_level`、`cp2077_set_time_weather`、`cp2077_teleport`、`cp2077_quest_fact`、`cp2077_hud_cue`、`cp2077_blackwall_pulse`、`cp2077_lua_codemode`）与原生 Skill Over MCP 手册工具 `cp2077_read_skill`，通过 CET 沙箱内的单调序号原子 JSON 队列与游戏内 20Hz 消费循环交互，单帧 Lua 开销低于 0.2ms。
 
@@ -182,11 +183,12 @@ node scripts/pack-nexus.mjs
 
 ## 文档索引
 
+- [界面审查与验收记录](docs/ui-review.md) 包含 HUD 修复前后对照、工作台预览和实机检查清单。
 - [`SOUL.md`](SOUL.md)：摩羯（Project Capricorn）完整角色灵魂设定与人设输出红线
 - [`voices/README.md`](voices/README.md)：本地 DirectML OpenVoice V2 零样本摩羯原版干声注册与游戏内热切换指南
 - [`AGENTS.md`](AGENTS.md)：仓库工程纪律、分支/Commit 规范、代码风格与分级测试总纲
 - [`docs/architecture.md`](docs/architecture.md)：三层运行时拓扑、双层黑墙 Lua 沙箱、原生 Skill Over MCP 与 9 态全息 HUD 设计
-- [`docs/protocol-and-proxy.md`](docs/protocol-and-proxy.md)：CET 本地原子 IPC 契约与系统代理热切换协议
+- [`docs/protocol-and-proxy.md`](docs/protocol-and-proxy.md)：CET 本地 IPC 契约与系统代理热切换协议
 - [`docs/testing.md`](docs/testing.md)：L0 → L3 成本感知分级测试与独立无头 LuaJIT 2.1 CET 仿真架构
 - [`./docs/mcp-ab-evaluation.md`](./docs/mcp-ab-evaluation.md)：24 场景隔离 `pi`（`gpt-6.2-sol`）原生 Skill Over MCP A/B 盲测评估报告
 - [`docs/nexus-publishing.md`](docs/nexus-publishing.md) 与 [`docs/nexus-description.bbcode`](docs/nexus-description.bbcode)：Nexus Mods 打包结构与上传页 BBCode 模板

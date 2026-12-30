@@ -1,24 +1,36 @@
-# 本地 IPC 契约与系统代理热切换协议
+# 本地 IPC 与代理切换
 
-## 1. CET 沙箱内原子文件 IPC（`mod/ipc/`）
+## 文件与时序
 
-Cyber Engine Tweaks v1.38+ 的 Lua 沙箱仅允许读写当前 Mod 目录下的相对路径文件。`host/` 自动定位 `<Cyberpunk 2077>/bin/x64/plugins/cyber_engine_tweaks/mods/CapricornEX/ipc/` 并通过原子临时文件重命名交换数据：
+Host 定位 `<Cyberpunk 2077>/bin/x64/plugins/cyber_engine_tweaks/mods/CapricornEX/ipc/`。Lua 使用 Mod 内的相对路径读写 JSON。Host 用 Zod 解析输入，保留上次有效的设置与遥测，输出先写临时文件，再重命名替换快照。Lua 直接写入自己的文件，读取方需容忍写入中间态。
 
-| 文件名 | 写入方 → 读取方 | 更新频率 / 语义 |
-| :--- | :--- | :--- |
-| `telemetry.json` | `mod` → `host` | 2Hz 节流写入玩家生命、坐标、区域、战斗/通缉状态、当前武器与载具快照，以及边沿事件列表 |
-| `mod-settings.json` | `mod` → `host` | 玩家在 2077 游戏内设置页修改代理模式、拾音方式、音色或主动吐槽频率时立即写入 |
-| `host-to-mod.json` | `host` → `mod` | 携带单调递增 `seq` 的动作指令队列与实时 HUD 状态（当前动画、音频包络 `audioLevel`、双语字幕） |
-| `mod-ack.json` | `mod` → `host` | 回传已执行的最新 `ackSeq` 与每条游戏动作的结构化执行结果 |
+| 文件 | 方向 | 内容 |
+| --- | --- | --- |
+| `telemetry.json` | Mod → Host | 启用同步时约每 500 毫秒提交世界快照与近期事件 |
+| `mod-settings.json` | Mod → Host | 设置、按键状态、文字请求及清空记忆的序号 |
+| `host-to-mod.json` | Host → Mod | 在线状态、代理摘要、`studio` 回执、`hud` 与动作队列 |
+| `mod-ack.json` | Mod → Host | 最新的 `ackSeq` 和按序号、动作名匹配的执行结果 |
 
-## 2. 游戏内代理模式与「一键跟随系统代理」
+Host 约每 120 毫秒轮询，空闲时每 1.5 秒刷新心跳，正常关闭时写离线快照。Mod 约每 50 毫秒轮询。Host 主动离线、快照时间超过 5 秒或明显超前时，Mod 清除旧字幕和状态，跳过旧动作。文件短暂不可读时，Mod 只在最近一次有效心跳的时限内沿用状态。
 
-Mod 设置页提供三种网络代理模式，**出厂默认为 `direct`（直连，不做任何默认端口配置）**：
+## 工作台与回执
 
-1. **`direct`（默认直连）**：所有 OpenAI HTTPS 与 `wss://` 请求直接连接官方端点，忽略环境变量中的残留代理。
-2. **`system`（一键跟随系统代理）**：
-   - **Windows**：实时读取注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 中的 `ProxyEnable`、`ProxyServer` 与 `ProxyOverride`（支持 `127.0.0.1:7890`、`http=127.0.0.1:7890;https=127.0.0.1:7890` 等常见格式，自动补全 `http://` 协议头），未开启注册表系统代理时回退读取进程环境变量 `HTTPS_PROXY` / `HTTP_PROXY`。
-   - **macOS（开发机联调）**：解析 `scutil --proxy` 的 `HTTPEnable` / `HTTPSEnable` 与对应端口，回退读取环境变量。
-3. **`custom`（自定义代理）**：使用用户在设置中显式填写的 `http://host:port` 代理地址。
+- `studio.live` 区分 `unavailable`、`connecting`、`ready` 和 `error`。`hostOnline` 表示本地进程在线，`studio.audioEnabled` 表示本机音频桥已启动。仅文字输入会阻止上传麦克风音频，仍可能播放语音回复。
+- 按住说话时，Mod 约每 500 毫秒刷新 `pttPressed`。Host 在长请求期间仍轮询松键状态，按键快照超过 2.5 秒即停止放行 PTT 输入。
+- Studio 一次只提交一个 `textPromptNonce`。仅当 `studio.textPromptAck` 匹配、`textPromptResult` 为 `accepted` 且原稿未变化时才清稿。`accepted` 表示 Host 已受理，游戏可能仍在处理。不可用、失败、断线或 30 秒未确认时保留草稿。若游戏可能已处理，先核对游戏状态再重试。
+- `textPrompt`、`pttPressed` 与预览动画不写入长期设置。发送期间文本会出现在本机 IPC，启用记忆时部分已受理的对话可能写入 Host 的记忆库。
+- 清空记忆需在 5 秒内再次确认。Host 按 `clearMemoryNonce` 清除本地长期记忆，持久化后写 `studio.clearMemoryAck`。离线请求在下次握手前处理，在线清除触发 Live 会话重建。清除范围限于本地长期记忆库。
+- 游戏动作的序号从当前毫秒时间与已读回执的下一序号中取较大值。超时或撤销会移出队列，但无法撤回游戏已经执行的动作。离线模拟使用 `simulated` 标记，不投递假动作。
+- `hud.captionPrimary` 显示摩羯台词，`captionSecondary` 显示玩家输入。兼容字段 `bilingualCaptions` 控制两者的显示，不进行翻译。关闭字幕仍显示连接徽标。
 
-当 `mod-settings.json` 中的代理配置发生变更时，`ProxyController` 立即重新解析目标代理 URL 并原子替换 HTTP `CONNECT` Agent，后续所有 Decisions 请求、Pi Agent 请求及重连/新建的 GPT-Live WebSocket 均自动走新代理通道，无需重启游戏。
+## 代理范围与隐私
+
+默认 `direct` 直连。游戏中的代理配置作用于由 `ProxyController` 管理的 Decisions HTTP 和 Live WebSocket。代理变更会重建 Live 连接。Pi Agent 的模型运行时独立管理网络，不能从工作台徽标推断其路由。
+
+| 选择 | 行为 |
+| --- | --- |
+| 直连 | 使用默认官方端点，不设置自定义代理地址 |
+| 系统代理 | Windows 读取当前用户 Internet Settings 的 `ProxyEnable`、`ProxyServer`、`ProxyOverride`。macOS 读取 `scutil --proxy`。缺失时尝试进程代理环境变量，仍无可用配置则显示系统直连 |
+| 自定义代理 | 在 Studio 的「代理」页填写 HTTP 或 HTTPS 地址，例如 `http://127.0.0.1:7890`。不接受路径、查询参数或片段。点击「应用代理」前保留原线路，Host 拒绝时通过 `proxyRejected` 提示 |
+
+`proxySummary` 只发布 `DIRECT`、`SYSTEM`、`SYSTEM (DIRECT)` 或 `CUSTOM`。界面默认遮挡地址，切换页签或关闭工作台会重新隐藏。地址及其中的凭据仍会以明文保存于本机 `data/settings.json` 与 `ipc/mod-settings.json`。共享诊断时避免上传这两个文件。
