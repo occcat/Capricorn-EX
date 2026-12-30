@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -27,6 +28,7 @@ export class CetIpcBridge {
   readonly ipcDir: string;
   private readonly commandTimeoutMs: number;
   private readonly offlineSimulate: boolean;
+  private readonly hostSession = randomUUID();
   private nextSeq = Date.now();
   private lastAckSeq = 0;
   private writeCounter = 0;
@@ -106,7 +108,6 @@ export class CetIpcBridge {
     if (parsedAck.success && parsedAck.data.ackSeq > this.lastAckSeq) {
       this.lastAckSeq = parsedAck.data.ackSeq;
       this.nextSeq = Math.max(this.nextSeq, this.lastAckSeq + 1);
-      this.pendingCommands = this.pendingCommands.filter((cmd) => cmd.seq > this.lastAckSeq);
     }
 
     const newEvents = this.latestTelemetry.events.filter((evt) => {
@@ -161,12 +162,24 @@ export class CetIpcBridge {
         ok: true,
         action,
         worldFact: `离线模拟，未发送到游戏。${fallbackWorldFact}`,
-        data: { simulated: true }
+        status: "simulated", data: { simulated: true }
       };
     }
 
-    this.pendingCommands.push({ seq, action, args });
-    if (this.pendingCommands.length > 32) this.pendingCommands = this.pendingCommands.slice(-32);
+    const telemetry = PlayerTelemetrySchema.safeParse(await readJsonSafe(path.join(this.ipcDir, "telemetry.json")));
+    if (!telemetry.success || !telemetry.data.modSession || !telemetry.data.inGame || telemetry.data.inMenu ||
+        Math.abs(Date.now() - telemetry.data.timestampMs) > 5000 ||
+        (this.latestTelemetry.modSession && telemetry.data.modSession !== this.latestTelemetry.modSession)) {
+      await this.flushHostEnvelope();
+      return { seq, action, status: "failed", ok: false, worldFact: "未连接当前存档，请检查游戏及插件版本。", data: {} };
+    }
+    if (this.pendingCommands.length >= 24) {
+      return { seq, action, status: "failed", ok: false, worldFact: "待确认的操作太多，请稍后再试。", data: {} };
+    }
+    const deadline = Date.now() + this.commandTimeoutMs;
+    const command = { seq, action, args, hostSession: this.hostSession, commandId: randomUUID(),
+      modSession: telemetry.data.modSession, expiresAtMs: deadline };
+    this.pendingCommands.push(command);
     try {
       await this.flushHostEnvelope();
     } catch (error) {
@@ -175,15 +188,15 @@ export class CetIpcBridge {
       throw error;
     }
 
-    const deadline = Date.now() + this.commandTimeoutMs;
     while (!this.closed && this.latestSettings.enabled && Date.now() < deadline) {
       const ackRaw = await readJsonSafe(path.join(this.ipcDir, "mod-ack.json"));
       const parsedAck = ModAckEnvelopeSchema.safeParse(ackRaw);
       if (parsedAck.success) {
-        const matched = parsedAck.data.results.find((res) => res.seq === seq && res.action === action);
+        const matched = parsedAck.data.results.find((res) => res.seq === seq && res.action === action &&
+          res.hostSession === command.hostSession && res.modSession === command.modSession && res.commandId === command.commandId);
         if (matched) {
           this.lastAckSeq = Math.max(this.lastAckSeq, parsedAck.data.ackSeq);
-          this.pendingCommands = this.pendingCommands.filter((item) => item.seq > this.lastAckSeq);
+          this.pendingCommands = this.pendingCommands.filter((item) => item.seq !== seq);
           await this.flushHostEnvelope();
           return matched;
         }
@@ -193,21 +206,9 @@ export class CetIpcBridge {
 
     this.pendingCommands = this.pendingCommands.filter((item) => item.seq !== seq);
     await this.flushHostEnvelope();
-    if (this.offlineSimulate && !this.closed && this.latestSettings.enabled) {
-      return {
-        seq,
-        ok: true,
-        action,
-        worldFact: `未收到游戏回执，仅显示模拟结果。${fallbackWorldFact}`,
-        data: { simulated: true }
-      };
-    }
-
     return {
-      seq,
-      ok: false,
-      action,
-      worldFact: "未收到游戏的执行回执，指令已从队列移除。",
+      seq, action, status: "unknown", ok: false,
+      worldFact: "未收到游戏的执行回执，结果未知。请核对状态，勿重复提交。",
       data: { timeout: true }
     };
   }
@@ -231,7 +232,7 @@ export class CetIpcBridge {
         proxySummary: this.proxySummary,
         studio: offline ? {} : this.studio,
         hud: offline ? {} : this.hud,
-        commands: offline ? [] : this.pendingCommands
+        commands: offline ? [] : this.pendingCommands.filter(cmd => cmd.expiresAtMs > Date.now())
       });
       const filePath = path.join(this.ipcDir, "host-to-mod.json");
       const tempPath = `${filePath}.${process.pid}.${++this.writeCounter}.tmp`;

@@ -135,6 +135,53 @@ describe("Host and Studio feedback over real CET files", () => {
     expect((await h.sim.getWorld()).eddies).toBe(before + 125);
   });
 
+  it("rejects mismatched receipts, replays and cross-world actions and verifies the actual balance", async () => {
+    const h = await setup();
+    const before = (await h.sim.getWorld()).eddies;
+    const pending = h.bridge.dispatchAction("add_eddies", { amount: 300 }, "");
+    const envelope = await vi.waitFor(async () => {
+      const current = await h.snapshot();
+      expect(current.commands).toHaveLength(1);
+      return current;
+    });
+    const cmd = envelope.commands[0]!;
+    const stale = { ...cmd, ok: true, worldFact: "旧回执", data: {} };
+    await writeFile(path.join(h.sim.ipcDir, "mod-ack.json"), JSON.stringify({
+      ackSeq: cmd.seq - 1, results: [
+        { ...stale, hostSession: crypto.randomUUID() }, { ...stale, modSession: "another" },
+        { ...stale, commandId: crypto.randomUUID() }, { ...stale, action: "modify_vital" }
+      ]
+    }));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    expect((await h.snapshot()).commands).toHaveLength(1);
+    await h.poll();
+    expect(await pending).toMatchObject({ status: "verified", ok: true, commandId: cmd.commandId });
+    await writeFile(h.filename, JSON.stringify(envelope));
+    await h.poll();
+    expect((await h.sim.getWorld()).eddies).toBe(before + 300);
+    const next = h.bridge.dispatchAction("add_eddies", { amount: 200 }, "");
+    await vi.waitFor(async () => expect((await h.snapshot()).commands[0]?.seq).toBeGreaterThan(cmd.seq));
+    await h.sim.patchWorld({ inGame: false });
+    await h.poll();
+    await h.sim.patchWorld({ inGame: true });
+    await h.poll();
+    expect((await next).ok).toBe(false);
+    expect((await h.sim.getWorld()).eddies).toBe(before + 300);
+    await h.sim.tick({ delta: 0.6 });
+    await h.bridge.pollInputs();
+    await h.sim.evalModChunk("Game.AddToInventory = function() return true end");
+    h.sim.startAutoTick();
+    expect(await h.bridge.dispatchAction("add_eddies", { amount: 50 }, "")).toMatchObject({ ok: false, status: "unknown" });
+  });
+
+  it("allows read-only legacy telemetry and requires a current world for writes", async () => {
+    const h = await setup();
+    await writeFile(path.join(h.sim.ipcDir, "telemetry.json"), JSON.stringify({ inGame: true, timestampMs: Date.now(), health: 33 }));
+    expect((await h.bridge.pollInputs()).telemetry.health).toBe(33);
+    expect((await h.bridge.dispatchAction("modify_vital", {}, "")).ok).toBe(false);
+    expect((await h.snapshot()).commands).toEqual([]);
+  });
+
   async function loopback(sim: HeadlessCetSimulator) {
     const sessions: string[] = [];
     const events: string[] = [];

@@ -54,11 +54,27 @@ local function writeAll(path, content)
     return true
 end
 
+-- Rotate on reload and on every observed world attachment. A persisted counter
+-- keeps even two reloads within the same second distinct.
+local function updateSession()
+    local ok, player = pcall(Game.GetPlayer)
+    local attached = ok and player ~= nil
+    if M.attached ~= attached then
+        M.attached = attached
+        local epoch = (tonumber(readAll("ipc/world-epoch")) or 0) + 1
+        M.modSession = writeAll("ipc/world-epoch", tostring(epoch))
+            and tostring(os.time()) .. "-" .. tostring(epoch) or ""
+    end
+end
+
 function M.writeTelemetry(snapshot)
+    updateSession()
+    snapshot.modSession = M.modSession
     writeAll(M.telemetryPath, jsonCodec.encode(snapshot))
 end
 
 function M.pollAndExecute(actionExecutor, enabled)
+    updateSession()
     local decoded = jsonCodec.decode(readAll(M.hostToModPath))
     local now = os.time() * 1000
     if type(decoded) ~= "table" or type(decoded.updatedAtMs) ~= "number" then
@@ -104,13 +120,16 @@ function M.pollAndExecute(actionExecutor, enabled)
     for _, cmd in ipairs(commands) do
         if type(cmd) == "table" and type(cmd.seq) == "number" and cmd.seq > M.lastSeqHandled then
             local ok, outcome = false, nil
-            if enabled then
+            if enabled and M.attached and M.modSession ~= "" and cmd.modSession == M.modSession
+                and type(cmd.commandId) == "string" and type(cmd.hostSession) == "string"
+                and type(cmd.expiresAtMs) == "number" and now < cmd.expiresAtMs then
                 ok, outcome = pcall(actionExecutor, cmd.action, cmd.args or {})
             end
             M.lastSeqHandled = cmd.seq
             executedAny = true
             local entry = {
-                seq = cmd.seq,
+                seq = cmd.seq, hostSession = cmd.hostSession, modSession = cmd.modSession, commandId = cmd.commandId,
+                status = ok and type(outcome) == "table" and (outcome.status or (outcome.ok and "submitted" or "failed")) or "failed",
                 ok = ok and (type(outcome) == "table" and outcome.ok ~= false),
                 action = tostring(cmd.action or "unknown"),
                 worldFact = (ok and type(outcome) == "table" and outcome.worldFact) or "指令未能执行。",

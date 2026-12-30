@@ -78,6 +78,7 @@ export const GameEventSchema = z.object({
 export type GameEvent = z.infer<typeof GameEventSchema>;
 
 export const PlayerTelemetrySchema = z.object({
+  modSession: z.string().max(96).default(""),
   timestampMs: z.number().nonnegative().default(0),
   inGame: z.boolean().default(false),
   inMenu: z.boolean().default(false),
@@ -123,7 +124,14 @@ export const GAME_ACTION_NAMES = [
 
 export type GameActionName = (typeof GAME_ACTION_NAMES)[number];
 
-export const GameCommandSchema = z.object({
+const CommandIdentity = z.object({
+  hostSession: z.string().uuid(),
+  modSession: z.string().min(1).max(96),
+  commandId: z.string().uuid()
+});
+
+export const GameCommandSchema = CommandIdentity.extend({
+  expiresAtMs: z.number().int().positive(),
   seq: z.number().int().positive(),
   action: z.enum(GAME_ACTION_NAMES),
   args: z.record(z.string(), z.unknown()).default({})
@@ -166,7 +174,8 @@ export const HostToModEnvelopeSchema = z.object({
 
 export type HostToModEnvelope = z.infer<typeof HostToModEnvelopeSchema>;
 
-export const ModActionResultSchema = z.object({
+export const ModActionResultSchema = CommandIdentity.partial().extend({
+  status: z.enum(["submitted", "verified", "failed", "unknown", "simulated"]).optional(),
   seq: z.number().int().positive(),
   ok: z.boolean(),
   action: z.string(),
