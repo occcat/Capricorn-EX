@@ -57,6 +57,8 @@ for (const manifest of ["package.json", "package-lock.json"]) {
 cpSync(path.join(hostDir, "dist"), path.join(hostStageRoot, "host", "dist"), { recursive: true });
 
 for (const scriptName of [
+  "setup-host.cmd",
+  "setup-host.mjs",
   "start-host.ps1",
   "start-host.cmd",
   "download-voice-models.ps1",
