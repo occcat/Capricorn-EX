@@ -283,6 +283,17 @@ describe("CET overlay layout and controls", () => {
     }
   });
 
+  it("carries a Chinese clause with a stranded stop and removes idle chatter", async () => {
+    await sim.init();
+    await bridge.updateHud({ animation: "speaking", captionPrimary: "沿左侧巷子一直走到尽头，然后右转。" });
+    const speech = await sim.tick({ delta: 0.1, ui: { fontSize: 16 } });
+    expect(speech.textsDrawn).toContain("沿左侧巷子一直走到尽头，\n然后右转。");
+    await bridge.updateHud({ animation: "idle", captionPrimary: "", captionSecondary: "" });
+    const idle = await sim.tick({ delta: 0.1, ui: { fontSize: 16 } });
+    expect(idle.textsDrawn).toHaveLength(2);
+    expect(idle.uiTrace.some((item) => item.kind === "image")).toBe(true);
+  });
+
   it("renders every state in both languages and respects effect and caption switches", async () => {
     await sim.init();
     for (const language of [1, 2]) {
