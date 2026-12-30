@@ -61,6 +61,14 @@ function M.collect()
 
     snapshot.inGame = true
     snapshot.inMenu = false
+    snapshot.inDialogue = M.quiet == true
+    pcall(function()
+        if player:IsInDialogue() then snapshot.inDialogue = true end
+    end)
+    pcall(function()
+        local board = GetAllBlackboardDefs().UI_System
+        snapshot.inMenu = Game.GetBlackboardSystem():Get(board):GetBool(board.IsInMenu) == true
+    end)
 
     pcall(function()
         local pos = player:GetWorldPosition()

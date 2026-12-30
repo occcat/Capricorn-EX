@@ -20,6 +20,12 @@ registerInput("capricorn_ptt_hold", "Capricorn-EX: 按住与摩羯说话 / Push-
     config.syncToIpc()
 end)
 
+registerHotkey("capricorn_quiet", "Capricorn-EX: 暂停或恢复主动发言 / Toggle quiet mode", function()
+    telemetry.quiet = not telemetry.quiet
+    print(telemetry.quiet and "[Capricorn-EX] Quiet mode on" or "[Capricorn-EX] Quiet mode off")
+    ipc.writeTelemetry(telemetry.collect())
+end)
+
 registerHotkey("capricorn_toggle_hud", "Capricorn-EX: 切换摩羯全息 HUD / Toggle HUD", function()
     config.values.hudVisible = not config.values.hudVisible
     config.save()
