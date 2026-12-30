@@ -216,7 +216,69 @@ describe("Host and Studio feedback over real CET files", () => {
       if (!socket) throw new Error("No active session");
       socket.send(JSON.stringify({ type: `session.${type}.delta`, delta: text }));
     };
-    return { orchestrator, sessions, events, delta };
+    return { orchestrator, sessions, events, delta, wss };
+  }
+
+  it("recovers an unexpected close and ignores redelivered delegation IDs", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    const handler = vi.spyOn(live.orchestrator, "handleUserUtterance").mockResolvedValue("");
+    await live.orchestrator.start();
+    for (let i = 0; i < (process.env.CAPRICORN_PTT_STRESS ? 20 : 1); i++) {
+      const socket = [...live.wss.clients][0]!;
+      live.delta("input_transcript", "加300欧金");
+      socket.send(JSON.stringify({ type: "session.delegation.created", delegation: { id: "same" } }));
+      await vi.waitFor(() => expect(live.events.at(-1)).toBe("session.thinking.append"));
+      socket.terminate();
+      await vi.waitFor(() => expect(live.orchestrator.bridge.currentHud.statusBadge).toBe("RELIC LINK GLITCH"));
+      await vi.waitFor(() => expect(live.orchestrator.bridge.currentHud.statusBadge).toBe("CAPRI // LIVE SYNC"), { timeout: 2000 });
+      expect(live.wss.clients.size).toBe(1);
+    }
+    live.delta("input_transcript", "加300欧金");
+    [...live.wss.clients][0]!.send(JSON.stringify({ type: "session.delegation.created", delegation: { id: "same" } }));
+    await vi.waitFor(() => expect(live.events.at(-1)).toBe("session.thinking.append"));
+    expect(handler).toHaveBeenCalledOnce();
+  }, 30000);
+
+  if (process.env.CAPRICORN_PTT_STRESS) {
+    it("measures PTT while Studio waits on delayed decisions", async () => {
+      const h = await setup();
+      const live = await loopback(h.sim);
+      await live.orchestrator.start();
+      await h.sim.setOverlay(true);
+      const waitForEvent = async (event: string, from: number) => {
+        const end = performance.now() + 1000;
+        while (!live.events.includes(event, from) && performance.now() < end) {
+          await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        expect(live.events.slice(from)).toContain(event);
+      };
+      for (const delay of [0, 800, 2500]) {
+        const times: number[] = [];
+        vi.spyOn(live.orchestrator.decisionRouter, "evaluateTurn").mockImplementation(async () => {
+          await new Promise(resolve => setTimeout(resolve, delay));
+          return { route: "chat_only", animation: "playful", glitchLevel: 0, memoryCategory: "none", source: "local-fallback" };
+        });
+        for (let i = 0; i < 100; i++) {
+          if (i % 10 === 0) {
+            await h.sim.tick({ delta: 0.1, ui: { tab: "chat", input: { textPrompt: "通信检查", send: true } } });
+            void live.orchestrator.tick();
+          }
+          const from = live.events.length;
+          const start = performance.now();
+          await h.sim.triggerInput("capricorn_ptt_hold", true);
+          await waitForEvent("session.input_audio.unmute", from);
+          times.push(performance.now() - start);
+          const release = live.events.length;
+          await h.sim.triggerInput("capricorn_ptt_hold", false);
+          await waitForEvent("session.input_audio.mute", release);
+        }
+        const p95 = times.sort((a, b) => a - b)[94]!;
+        console.log({ delay, p95 });
+        expect(p95).toBeLessThanOrEqual(100);
+        await live.orchestrator.tick();
+      }
+    }, 60000);
   }
 
   it("clears memory before the first Live handshake and refreshes an open session on wipe", async () => {

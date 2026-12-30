@@ -59,3 +59,7 @@ npm run build && npm run benchmark:ab
 
 - **严格零 `any` 与生产模块直测**：测试文件同样启用 `strict: true` 与 `noUncheckedIndexedAccess: true`，禁止使用 `any`，直接调用真实生产模块，绝不在测试内复制业务正则或协议拼装逻辑。
 - **确定性隔离与资源回收**：避免污染 `globalThis`；所有临时目录、`CetIpcBridge` 写入链与 `HeadlessCetSimulator` LuaJIT 子进程必须在 `afterEach` / `finally` 中确定性关闭回收。
+
+### 本地语音压力测试
+
+在 host 目录执行 `CAPRICORN_PTT_STRESS=1 ./node_modules/.bin/vitest run test/ui-session.test.ts`。使用本地回环与 LuaJIT，按 0、800、2500 毫秒决策延迟分别抽样 100 次，从模拟按键到服务端收到解除静音事件，检查 P95 不超过 100 毫秒。另模拟 20 次断线及重复委托。Windows 需另外持续播放 30 分钟，观察进程私有内存、首字完整性和扬声器实际停声延迟。
