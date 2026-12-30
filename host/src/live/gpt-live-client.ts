@@ -3,6 +3,16 @@ import type { ProxyController } from "../proxy/system-proxy.js";
 import type { VoiceOption } from "../schema/contracts.js";
 import { computePcm16AudioLevel } from "./winmm-audio.js";
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// Keep the newest complete characters within the IPC schema's UTF-16 budget.
+export function transcriptTail(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const start = text.length - limit;
+  const first = graphemes.segment(text).containing(start);
+  return text.slice(first && first.index < start ? first.index + first.segment.length : start);
+}
+
 export interface GptLiveCallbacks {
   onStarted: (sessionId: string) => void;
   onInputTranscriptDelta: (delta: string, accumulated: string) => void;
@@ -30,6 +40,7 @@ export class GptLiveSessionClient {
   private eventCounter = 0;
   private inputTranscriptBuffer = "";
   private outputTranscriptBuffer = "";
+  private hasOutput = false;
 
   constructor(options: GptLiveClientOptions) {
     this.options = options;
@@ -39,11 +50,16 @@ export class GptLiveSessionClient {
     return Boolean(this.started && this.socket && this.socket.readyState === WebSocket.OPEN);
   }
 
+  beginTurn(): void {
+    this.inputTranscriptBuffer = "";
+    this.outputTranscriptBuffer = "";
+    this.hasOutput = false;
+  }
+
   async connect(): Promise<void> {
     await this.close();
     this.started = false;
-    this.inputTranscriptBuffer = "";
-    this.outputTranscriptBuffer = "";
+    this.beginTurn();
 
     const targetUrl = this.options.wsUrl ?? "wss://api.openai.com/v1/live/sessions";
     const agent = this.options.proxyController.wsAgentFor(targetUrl);
@@ -103,6 +119,7 @@ export class GptLiveSessionClient {
         if (eventType === "session.output_audio.delta") {
           const delta = String(event.delta ?? "");
           if (delta) {
+            this.hasOutput = true;
             const pcm = Buffer.from(delta, "base64");
             const level = computePcm16AudioLevel(pcm);
             this.options.callbacks.onAudioOutputDelta(delta, level);
@@ -112,15 +129,18 @@ export class GptLiveSessionClient {
 
         if (eventType === "session.input_transcript.delta") {
           const delta = String(event.delta ?? "");
-          this.inputTranscriptBuffer = (this.inputTranscriptBuffer + delta).slice(-1200);
-          this.outputTranscriptBuffer = "";
+          if (!delta) return;
+          if (this.hasOutput) this.beginTurn();
+          this.inputTranscriptBuffer = transcriptTail(this.inputTranscriptBuffer + delta, 1200);
           this.options.callbacks.onInputTranscriptDelta(delta, this.inputTranscriptBuffer);
           return;
         }
 
         if (eventType === "session.output_transcript.delta") {
           const delta = String(event.delta ?? "");
-          this.outputTranscriptBuffer = (this.outputTranscriptBuffer + delta).slice(-1200);
+          if (!delta) return;
+          this.hasOutput = true;
+          this.outputTranscriptBuffer = transcriptTail(this.outputTranscriptBuffer + delta, 1200);
           this.options.callbacks.onOutputTranscriptDelta(delta, this.outputTranscriptBuffer);
           return;
         }

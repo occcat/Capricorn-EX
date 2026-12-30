@@ -3,7 +3,7 @@ import path from "node:path";
 import { PiGameAgent } from "./agent/pi-game-agent.js";
 import { OpenAiDecisionRouter } from "./decisions/openai-decisions.js";
 import { CetIpcBridge } from "./ipc/cet-ipc-bridge.js";
-import { GptLiveSessionClient } from "./live/gpt-live-client.js";
+import { GptLiveSessionClient, transcriptTail } from "./live/gpt-live-client.js";
 import {
   LocalVoiceCloner,
   float32ToPcm16Buffer,
@@ -13,7 +13,7 @@ import { RelicVoiceDsp } from "./live/relic-dsp.js";
 import { WinMmDuplexAudioBridge, computePcm16AudioLevel } from "./live/winmm-audio.js";
 import { ConversationMemoryStore } from "./memory/memory-store.js";
 import { ProxyController, type SystemProxyProbeDeps } from "./proxy/system-proxy.js";
-import type { AnimationState, ChatterLevel, GameEvent } from "./schema/contracts.js";
+import type { AnimationState, ChatterLevel, GameEvent, HudDirective } from "./schema/contracts.js";
 
 export interface CapricornOrchestratorOptions {
   repoRoot?: string;
@@ -55,7 +55,10 @@ export class CapricornOrchestrator {
   private activeTick: Promise<void> | undefined;
   private controlPoll: Promise<void> | undefined;
   private pttDown = false;
-  private speakingHoldTimer: ReturnType<typeof setTimeout> | undefined;
+  private motionUntilMs = 0;
+  private captionsUntilMs = 0;
+  private lastAlert: Pick<HudDirective, "animation" | "glitchLevel"> = { animation: "idle", glitchLevel: 0 };
+  private turn = 0;
   private soulMarkdown = "";
   private lastTextPromptNonce = 0;
   private lastChatterAtMs = 0;
@@ -114,24 +117,61 @@ export class CapricornOrchestrator {
     const audioLevel = Math.max(shapedLevel, Number((rawLevelHint * 0.85).toFixed(3)));
     this.audioBridge?.playPcmBase64(pcmBuf.toString("base64"));
 
-    const hudAnim: AnimationState =
-      (this.activeVoiceMood === "swarm_eyes" && settings.allowSwarmEyes) ||
-      (this.activeVoiceMood === "blackwall_breach" && settings.allowBlackwall)
-        ? this.activeVoiceMood
-        : "speaking";
+    void this.showReply({ audioLevel });
+  }
 
-    void this.bridge.updateHud({
-      animation: hudAnim,
-      audioLevel,
+  private showActivity(patch: Partial<HudDirective>, durationMs: number): Promise<void> {
+    const now = Date.now();
+    this.motionUntilMs = now + durationMs;
+    this.captionsUntilMs = now + 8000;
+    return this.bridge.updateHud(patch);
+  }
+
+  private showReply(patch: Pick<HudDirective, "audioLevel"> | Pick<HudDirective, "captionPrimary">): Promise<void> {
+    const settings = this.bridge.settings;
+    const special = (this.activeVoiceMood === "swarm_eyes" && settings.allowSwarmEyes) ||
+      (this.activeVoiceMood === "blackwall_breach" && settings.allowBlackwall);
+    return this.showActivity({
+      ...patch,
+      animation: special ? this.activeVoiceMood : "speaking",
+      glitchLevel: this.activeGlitchLevel,
       speaker: "capri"
-    });
-
-    if (this.speakingHoldTimer) clearTimeout(this.speakingHoldTimer);
-    this.speakingHoldTimer = setTimeout(() => {
-      this.activeVoiceMood = "speaking";
-      this.activeGlitchLevel = 0;
-      void this.bridge.updateHud({ animation: "idle", audioLevel: 0, speaker: "none" });
     }, 700);
+  }
+
+  private async refreshHud(reset = false): Promise<void> {
+    const now = Date.now();
+    if (!reset && now < this.motionUntilMs) return;
+    const state = this.bridge.telemetry;
+    const settings = this.bridge.settings;
+    const playing = settings.enabled && state.inGame && now - state.timestampMs < 15_000;
+    const critical = playing && state.health > 0 && state.health / Math.max(1, state.maxHealth) < 0.25;
+    const combat = playing && (state.inCombat || state.wantedStars > 0);
+    const animation = critical && settings.allowSwarmEyes ? "swarm_eyes" : critical || combat ? "combat_high" : "idle";
+    const glitchLevel = critical ? 2.4 : combat ? 1.3 : 0;
+    const resetMotion = reset || this.motionUntilMs > 0 ||
+      this.lastAlert.animation !== animation || this.lastAlert.glitchLevel !== glitchLevel;
+    const clearCaptions = reset || (this.captionsUntilMs > 0 && now >= this.captionsUntilMs);
+    if (!resetMotion && !clearCaptions) return;
+    if (resetMotion) {
+      this.motionUntilMs = 0;
+      this.lastAlert = { animation, glitchLevel };
+      this.activeVoiceMood = animation === "idle" ? "speaking" : animation;
+      this.activeGlitchLevel = glitchLevel;
+    }
+    if (clearCaptions) this.captionsUntilMs = 0;
+    await this.bridge.updateHud({
+      ...(resetMotion ? { animation, glitchLevel, audioLevel: 0, speaker: "none" } : {}),
+      ...(clearCaptions ? { captionPrimary: "", captionSecondary: "" } : {})
+    });
+  }
+
+  private interruptPlayback(): void {
+    this.voiceCloner.resetStream();
+    this.relicDsp.reset();
+    this.audioBridge?.flushPlayback();
+    this.activeVoiceMood = "speaking";
+    this.activeGlitchLevel = 0;
   }
 
   async start(): Promise<void> {
@@ -182,7 +222,10 @@ export class CapricornOrchestrator {
       // Keep the PTT release path independent of a slow Live reconnect or game command.
       if (this.controlPoll) return;
       if (this.activeTick) {
-        this.controlPoll = this.bridge.pollSettings().then(() => this.syncMic())
+        this.controlPoll = this.bridge.pollSettings().then(() => {
+          this.syncMic();
+          return this.refreshHud();
+        })
           .catch(() => this.liveClient?.setInputMuted(true))
           .finally(() => { this.controlPoll = undefined; });
         return;
@@ -203,11 +246,7 @@ export class CapricornOrchestrator {
     const open = this.micOpen();
     this.liveClient?.setInputMuted(!open);
     const pressed = open && this.bridge.settings.pickupMode === "ptt";
-    if (pressed && !this.pttDown) {
-      this.voiceCloner.resetStream();
-      this.relicDsp.reset();
-      this.audioBridge?.flushPlayback();
-    }
+    if (pressed && !this.pttDown) this.interruptPlayback();
     this.pttDown = pressed;
   }
 
@@ -244,6 +283,11 @@ export class CapricornOrchestrator {
     if (voiceChanged) {
       this.voiceCloner.resetStream(settings.voice);
     }
+    if (enabledChanged || cleared) {
+      this.turn += 1;
+      this.interruptPlayback();
+    }
+    await this.refreshHud(enabledChanged || cleared);
     if ((proxyUpdate.changed || voiceChanged || enabledChanged || cleared) && this.options.openAiApiKey) {
       if (settings.enabled) {
         await this.connectLiveSession();
@@ -261,35 +305,41 @@ export class CapricornOrchestrator {
 
     if (settings.textPromptNonce > this.lastTextPromptNonce && settings.textPrompt.trim()) {
       this.lastTextPromptNonce = settings.textPromptNonce;
-      const result = await this.handleUserUtterance(settings.textPrompt.trim(), null).then(
-        (reply) => reply || this.liveClient?.isReady ? "accepted" as const : "unavailable" as const,
+      const result = await this.submitTurn(settings.textPrompt.trim(), null).then(
+        (reply) => reply === null ? "unavailable" as const : "accepted" as const,
         () => "failed" as const
       );
       await this.bridge.updateStudio({ textPromptAck: settings.textPromptNonce, textPromptResult: result });
     }
 
     if (polled.newEvents.length > 0 && this.bridge.settings.enabled) {
-      await this.handleGameEvents(polled.newEvents, settings.proactiveChatter);
+      this.handleGameEvents(polled.newEvents, settings.proactiveChatter);
     }
   }
 
   async handleUserUtterance(utterance: string, delegationId: string | null): Promise<string> {
-    if (!this.bridge.settings.enabled || !this.running) return "";
+    return await this.submitTurn(utterance, delegationId) ?? "";
+  }
+
+  // Live accepts a turn without a synchronous reply. Only null means it was not submitted.
+  private async submitTurn(utterance: string, delegationId: string | null): Promise<string | null> {
+    if (!this.bridge.settings.enabled || !this.running) return null;
+    const turn = ++this.turn;
+    if (delegationId === null) {
+      this.liveClient?.beginTurn();
+      this.interruptPlayback();
+    }
     const telemetry = this.bridge.telemetry;
+    await this.showActivity({
+      animation: "thinking", glitchLevel: 0, audioLevel: 0, speaker: "player",
+      captionPrimary: "", captionSecondary: transcriptTail(utterance, 180)
+    }, 4000);
     const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry);
-    if (!this.bridge.settings.enabled || !this.running) return "";
+    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return null;
     this.activeVoiceMood = decision.animation;
     this.activeGlitchLevel = decision.glitchLevel;
 
-    await this.bridge.updateHud(
-      {
-        animation: decision.animation,
-        glitchLevel: decision.glitchLevel,
-        speaker: "player",
-        captionSecondary: `宿主：${utterance.slice(0, 140)}`
-      },
-      this.proxyController.summaryBadge
-    );
+    await this.showActivity({ animation: decision.animation, glitchLevel: decision.glitchLevel }, 4000);
 
     if (decision.memoryCategory !== "none") {
       await this.memoryStore.record({
@@ -299,8 +349,10 @@ export class CapricornOrchestrator {
       });
     }
 
+    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return null;
     if (decision.route === "chat_only" && delegationId === null) {
-      this.liveClient?.appendThinking(
+      if (!this.liveClient?.isReady) return null;
+      this.liveClient.appendThinking(
         `宿主刚刚在脑内对你说：「${utterance}」。请严格以摩羯（Capri）的口吻开口回应。`,
         null
       );
@@ -317,6 +369,7 @@ export class CapricornOrchestrator {
       "摩羯顺着共用的神经回路完成了系统改写。"
     );
 
+    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return isolatedFact;
     if (this.liveClient?.isReady) {
       this.liveClient.appendCommentary(isolatedFact, delegationId);
     } else {
@@ -324,11 +377,11 @@ export class CapricornOrchestrator {
         decision.animation === "blackwall_breach" && this.bridge.settings.allowBlackwall
           ? "blackwall_breach"
           : "playful";
-      await this.bridge.updateHud({
+      await this.showActivity({
         animation: replyAnimation,
         speaker: "capri",
-        captionPrimary: isolatedFact
-      });
+        captionPrimary: transcriptTail(isolatedFact, 600)
+      }, 4000);
     }
 
     return isolatedFact;
@@ -344,10 +397,6 @@ export class CapricornOrchestrator {
       await this.activeTick.catch(() => undefined);
     }
     await this.controlPoll;
-    if (this.speakingHoldTimer) {
-      clearTimeout(this.speakingHoldTimer);
-      this.speakingHoldTimer = undefined;
-    }
     this.voiceCloner.resetStream();
     this.relicDsp.reset();
     this.audioBridge?.stop();
@@ -380,24 +429,23 @@ export class CapricornOrchestrator {
           );
         },
         onInputTranscriptDelta: (_delta, accumulated) => {
-          this.voiceCloner.resetStream();
-          this.relicDsp.reset();
-          this.audioBridge?.flushPlayback();
-          void this.bridge.updateHud({
+          if (!this.running || !this.bridge.settings.enabled) return;
+          this.turn += 1;
+          this.interruptPlayback();
+          void this.showActivity({
             animation: "listening",
             speaker: "player",
-            captionSecondary: accumulated.slice(-180)
-          });
+            audioLevel: 0, glitchLevel: 0,
+            captionPrimary: "", captionSecondary: transcriptTail(accumulated, 180)
+          }, 2500);
         },
         onOutputTranscriptDelta: (_delta, accumulated) => {
-          void this.bridge.updateHud({
-            animation: "speaking",
-            speaker: "capri",
-            captionPrimary: accumulated.slice(-220)
-          });
+          if (!this.running || !this.bridge.settings.enabled) return;
+          void this.showReply({ captionPrimary: transcriptTail(accumulated, 220) });
         },
         onAudioOutputDelta: (base64Pcm, audioLevel) => {
           const settings = this.bridge.settings;
+          if (!this.running || !settings.enabled) return;
           this.voiceCloner.pushStreamingPcmBase64(
             base64Pcm,
             settings.voiceCloneProfile ?? "capri_zh",
@@ -409,6 +457,8 @@ export class CapricornOrchestrator {
           await this.handleUserUtterance(latestUserTranscript || "查看宿主当前状态", delegationId);
         },
         onError: () => {
+          this.interruptPlayback();
+          void this.refreshHud(true);
           void this.bridge.updateStudio({ live: "error" });
           void this.bridge.updateHud({ statusBadge: "RELIC LINK GLITCH" });
         }
@@ -421,36 +471,21 @@ export class CapricornOrchestrator {
     await nextClient.connect();
   }
 
-  private async handleGameEvents(events: readonly GameEvent[], chatterLevel: ChatterLevel): Promise<void> {
-    const latest = events[events.length - 1];
+  private handleGameEvents(events: readonly GameEvent[], chatterLevel: ChatterLevel): void {
+    const latest = events.find((event) => event.kind === "low_health") ??
+      events.find((event) => event.kind === "combat_enter" || event.kind === "wanted_change") ?? events.at(-1);
     if (!latest) return;
 
     const summary = formatGameEventFact(latest);
     this.liveClient?.appendThinking(summary, null);
 
+    if (latest.kind !== "low_health" && latest.kind !== "combat_enter" && latest.kind !== "wanted_change") return;
     const cooldown = CHATTER_COOLDOWN_MS[chatterLevel];
     const now = Date.now();
     if (now - this.lastChatterAtMs < cooldown) return;
     this.lastChatterAtMs = now;
 
-    if (latest.kind === "low_health") {
-      const mood: AnimationState = this.bridge.settings.allowSwarmEyes ? "swarm_eyes" : "combat_high";
-      this.activeVoiceMood = mood;
-      this.activeGlitchLevel = 2.4;
-      await this.bridge.updateHud({
-        animation: mood,
-        glitchLevel: 2.4
-      });
-      this.liveClient?.appendCommentary("宿主生命体征濒危，芯片神经回路剧烈震荡。", null);
-      return;
-    }
-
-    if (latest.kind === "combat_enter" || latest.kind === "wanted_change") {
-      this.activeVoiceMood = "combat_high";
-      this.activeGlitchLevel = 1.3;
-      await this.bridge.updateHud({ animation: "combat_high", glitchLevel: 1.3 });
-      this.liveClient?.appendCommentary(summary, null);
-    }
+    this.liveClient?.appendCommentary(summary, null);
   }
 }
 

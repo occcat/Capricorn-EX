@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { HeadlessCetSimulator } from "../src/cet-headless/headless-cet.js";
 import { CetIpcBridge } from "../src/ipc/cet-ipc-bridge.js";
+import { transcriptTail } from "../src/live/gpt-live-client.js";
 import { ConversationMemoryStore } from "../src/memory/memory-store.js";
 import { CapricornOrchestrator } from "../src/orchestrator.js";
 import { ProxyController } from "../src/proxy/system-proxy.js";
@@ -12,6 +13,7 @@ import { HostToModEnvelopeSchema } from "../src/schema/contracts.js";
 describe("Host and Studio feedback over real CET files", () => {
   const cleanup: (() => Promise<void>)[] = [];
   afterEach(async () => {
+    vi.restoreAllMocks();
     for (const close of cleanup.splice(0).reverse()) await close();
   });
 
@@ -94,11 +96,9 @@ describe("Host and Studio feedback over real CET files", () => {
     expect((await h.sim.getWorld()).eddies).toBe(before);
   });
 
-  it("clears memory before the first Live handshake and refreshes an open session on wipe", async () => {
-    const h = await setup();
-    const store = new ConversationMemoryStore(path.join(h.sim.dataDir, "memories.json"));
-    await store.record({ category: "preference", summary: "private-before-start" });
+  async function loopback(sim: HeadlessCetSimulator) {
     const sessions: string[] = [];
+    const events: string[] = [];
     const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     cleanup.push(() => new Promise<void>((resolve) => wss.close(() => resolve())));
     await new Promise<void>((resolve) => wss.once("listening", resolve));
@@ -107,6 +107,7 @@ describe("Host and Studio feedback over real CET files", () => {
     wss.on("connection", (socket) => {
       socket.on("message", (frame) => {
         const event = JSON.parse(frame.toString()) as { type: string };
+        events.push(event.type);
         if (event.type === "session.start") {
           sessions.push(frame.toString());
           socket.send(JSON.stringify({ type: "session.started" }));
@@ -116,13 +117,27 @@ describe("Host and Studio feedback over real CET files", () => {
     });
     const orchestrator = new CapricornOrchestrator({
       soulPath: path.resolve(import.meta.dirname, "../../SOUL.md"),
-      runtimeDir: h.sim.dataDir,
-      ipcDir: h.sim.ipcDir,
+      runtimeDir: sim.dataDir,
+      ipcDir: sim.ipcDir,
       enableNativeAudio: false,
       openAiApiKey: "sk-loopback",
+      openAiHttpBaseUrl: `http://127.0.0.1:${address.port}`,
       openAiLiveWsUrl: `ws://127.0.0.1:${address.port}`
     });
     cleanup.push(() => orchestrator.stop());
+    const delta = (type: "input_transcript" | "output_transcript" | "output_audio", text: string) => {
+      const socket = [...wss.clients][0];
+      if (!socket) throw new Error("No active session");
+      socket.send(JSON.stringify({ type: `session.${type}.delta`, delta: text }));
+    };
+    return { orchestrator, sessions, events, delta };
+  }
+
+  it("clears memory before the first Live handshake and refreshes an open session on wipe", async () => {
+    const h = await setup();
+    const store = new ConversationMemoryStore(path.join(h.sim.dataDir, "memories.json"));
+    await store.record({ category: "preference", summary: "private-before-start" });
+    const { orchestrator, sessions } = await loopback(h.sim);
     const settings = path.join(h.sim.ipcDir, "mod-settings.json");
     await writeFile(settings, JSON.stringify({ clearMemoryNonce: 1 }));
     await orchestrator.start();
@@ -137,5 +152,139 @@ describe("Host and Studio feedback over real CET files", () => {
     }, { timeout: 3000 });
     expect(sessions[1]).not.toContain("private-while-running");
     expect(orchestrator.memoryStore.count).toBe(0);
+  });
+
+  it("keeps whole graphemes at the start of truncated transcript tails", () => {
+    const tail = "a".repeat(219);
+    for (const grapheme of ["😀", "e\u0301", "👩‍🚀", "🇨🇳"]) {
+      expect(transcriptTail(grapheme + tail, 220)).toBe(tail);
+      expect(transcriptTail("超出" + grapheme + tail, grapheme.length + 219)).toBe(grapheme + tail);
+    }
+  });
+
+  it("retains a local-only chat draft when no Live session can accept it", async () => {
+    const h = await setup();
+    const orchestrator = new CapricornOrchestrator({
+      soulPath: path.resolve(import.meta.dirname, "../../SOUL.md"),
+      runtimeDir: h.sim.dataDir, ipcDir: h.sim.ipcDir, enableNativeAudio: false
+    });
+    cleanup.push(() => orchestrator.stop());
+    await orchestrator.start();
+    await h.sim.setOverlay(true);
+    await h.sim.tick({ delta: 0.1, ui: { tab: "chat", input: { textPrompt: "晚上好", send: true } } });
+    await vi.waitFor(async () => {
+      await orchestrator.tick();
+      expect((await h.snapshot()).studio.textPromptResult).toBe("unavailable");
+    });
+    await h.poll();
+    expect((await h.sim.evalModChunk('return require("modules/settings_ui").draftPrompt')).result).toBe("晚上好");
+    expect((await h.bridge.pollSettings()).textPrompt).toBe("");
+    await h.sim.setNativeOption("启用摩羯神经芯片同步", false);
+    await orchestrator.tick();
+    expect(orchestrator.bridge.currentHud).toMatchObject({ animation: "idle", captionSecondary: "" });
+  });
+
+  it("isolates consecutive Studio replies and lets a fresh input supersede the old speaker and timer", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    vi.spyOn(live.orchestrator.decisionRouter, "evaluateTurn").mockResolvedValue({
+      route: "chat_only", animation: "blackwall_breach", glitchLevel: 2.8,
+      memoryCategory: "none", source: "local-fallback"
+    });
+    await live.orchestrator.start();
+    await h.sim.setOverlay(true);
+    const submit = async (textPrompt: string) => {
+      await h.sim.tick({ delta: 0.1, ui: { tab: "chat", input: { textPrompt, enter: true } } });
+      await vi.waitFor(async () => {
+        await live.orchestrator.tick();
+        const state = await h.snapshot();
+        expect(state.studio.textPromptResult).toBe("accepted");
+        expect(state.hud).toMatchObject({ captionPrimary: "", captionSecondary: textPrompt });
+      });
+      await h.poll();
+    };
+    await submit("第一轮");
+    live.delta("output_transcript", "之前的回复");
+    await vi.waitFor(() => expect(live.orchestrator.bridge.currentHud.captionPrimary).toBe("之前的回复"));
+    await submit("下一轮");
+    live.delta("output_audio", Buffer.alloc(480, 36).toString("base64"));
+    live.delta("output_transcript", "一段");
+    live.delta("output_transcript", "新回复");
+    await vi.waitFor(async () => expect((await h.snapshot()).hud).toMatchObject({
+      captionPrimary: "一段新回复", captionSecondary: "下一轮", speaker: "capri",
+      animation: "blackwall_breach", glitchLevel: 2.8
+    }));
+    expect(live.orchestrator.bridge.currentHud.audioLevel).toBeGreaterThan(0);
+    live.delta("input_transcript", "等一下");
+    await vi.waitFor(() => expect(live.orchestrator.bridge.currentHud.animation).toBe("listening"));
+    const now = Date.now();
+    const time = vi.spyOn(Date, "now").mockReturnValue(now + 1100);
+    await live.orchestrator.tick();
+    expect(live.orchestrator.bridge.currentHud).toMatchObject({
+      captionPrimary: "", captionSecondary: "等一下", animation: "listening", audioLevel: 0, glitchLevel: 0
+    });
+    live.delta("output_transcript", "好的");
+    await vi.waitFor(() => expect(live.orchestrator.bridge.currentHud.captionPrimary).toBe("好的"));
+    time.mockReturnValue(now + 2200);
+    await live.orchestrator.tick();
+    expect(live.orchestrator.bridge.currentHud).toMatchObject({
+      animation: "idle", speaker: "none", captionPrimary: "好的"
+    });
+    live.delta("input_transcript", "继续");
+    await vi.waitFor(() => expect(live.orchestrator.bridge.currentHud.captionSecondary).toBe("继续"));
+    time.mockReturnValue(now + 11_000);
+    await live.orchestrator.tick();
+    expect(live.orchestrator.bridge.currentHud).toMatchObject({
+      animation: "idle", captionPrimary: "", captionSecondary: ""
+    });
+  });
+
+  it("mutes on PTT release even while the Studio command is waiting on a decision", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    let resume = () => {};
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    const decision = vi.spyOn(live.orchestrator.decisionRouter, "evaluateTurn").mockImplementation(async () => {
+      await pending;
+      return { route: "chat_only", animation: "playful", glitchLevel: 0, memoryCategory: "none", source: "local-fallback" };
+    });
+    await live.orchestrator.start();
+    await h.sim.setOverlay(true);
+    await h.sim.triggerInput("capricorn_ptt_hold", true);
+    await h.sim.tick({ delta: 0.1, ui: { tab: "chat", input: { textPrompt: "慢一点", send: true } } });
+    const submitting = live.orchestrator.tick();
+    try {
+      await vi.waitFor(() => expect(decision).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(live.events.at(-1)).toBe("session.input_audio.unmute"));
+      await h.sim.triggerInput("capricorn_ptt_hold", false);
+      await vi.waitFor(() => expect(live.events.at(-1)).toBe("session.input_audio.mute"));
+      expect((await h.snapshot()).studio.textPromptAck).toBe(0);
+    } finally {
+      resume();
+      await submitting;
+    }
+  });
+
+  it("prioritizes critical health over a simultaneous vehicle entry, then clears alerts with chatter off", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    await h.sim.setNativeOption("摩羯主动吐槽频率", 1);
+    await live.orchestrator.start();
+    const change = async (health: number, inCombat: boolean, wantedStars = 0) => {
+      await h.sim.patchWorld({ health, inCombat, inVehicle: true, wantedStars });
+      await h.sim.tick({ delta: 0.55 });
+      await live.orchestrator.tick();
+      return live.orchestrator.bridge.currentHud;
+    };
+    expect(await change(18, true)).toMatchObject({ animation: "swarm_eyes", glitchLevel: 2.4 });
+    expect(live.orchestrator.bridge.telemetry.events.map((event) => event.kind)).toEqual([
+      "combat_enter", "low_health", "vehicle_enter"
+    ]);
+    await h.sim.setNativeOption("允许「多眼真身」故障闪现", false);
+    expect(await change(18, true)).toMatchObject({ animation: "combat_high", glitchLevel: 2.4 });
+    expect(await change(95, true)).toMatchObject({ animation: "combat_high", glitchLevel: 1.3 });
+    expect(await change(95, false, 2)).toMatchObject({ animation: "combat_high", glitchLevel: 1.3 });
+    expect(await change(95, false)).toMatchObject({ animation: "idle", glitchLevel: 0, audioLevel: 0 });
+    expect(live.events).not.toContain("session.commentary.append");
   });
 });
