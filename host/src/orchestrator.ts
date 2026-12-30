@@ -13,7 +13,7 @@ import { RelicVoiceDsp } from "./live/relic-dsp.js";
 import { WinMmDuplexAudioBridge, computePcm16AudioLevel } from "./live/winmm-audio.js";
 import { ConversationMemoryStore } from "./memory/memory-store.js";
 import { ProxyController, type SystemProxyProbeDeps } from "./proxy/system-proxy.js";
-import type { AnimationState, ChatterLevel, GameEvent, HudDirective } from "./schema/contracts.js";
+import type { AnimationState, ChatterLevel, GameEvent, HudDirective, StudioStatus } from "./schema/contracts.js";
 
 export interface CapricornOrchestratorOptions {
   repoRoot?: string;
@@ -38,6 +38,11 @@ const CHATTER_COOLDOWN_MS: Record<ChatterLevel, number> = {
   normal: 35_000,
   chatty: 12_000
 };
+
+interface TurnReceipt {
+  result: Exclude<StudioStatus["textPromptResult"], "idle">;
+  reply: string;
+}
 
 export class CapricornOrchestrator {
   readonly proxyController: ProxyController;
@@ -306,7 +311,7 @@ export class CapricornOrchestrator {
     if (settings.textPromptNonce > this.lastTextPromptNonce && settings.textPrompt.trim()) {
       this.lastTextPromptNonce = settings.textPromptNonce;
       const result = await this.submitTurn(settings.textPrompt.trim(), null).then(
-        (reply) => reply === null ? "unavailable" as const : "accepted" as const,
+        (receipt) => receipt.result,
         () => "failed" as const
       );
       await this.bridge.updateStudio({ textPromptAck: settings.textPromptNonce, textPromptResult: result });
@@ -318,12 +323,12 @@ export class CapricornOrchestrator {
   }
 
   async handleUserUtterance(utterance: string, delegationId: string | null): Promise<string> {
-    return await this.submitTurn(utterance, delegationId) ?? "";
+    return (await this.submitTurn(utterance, delegationId)).reply;
   }
 
-  // Live accepts a turn without a synchronous reply. Only null means it was not submitted.
-  private async submitTurn(utterance: string, delegationId: string | null): Promise<string | null> {
-    if (!this.bridge.settings.enabled || !this.running) return null;
+  private async submitTurn(utterance: string, delegationId: string | null): Promise<TurnReceipt> {
+    const cancelled: TurnReceipt = { result: "failed", reply: "" };
+    if (!this.bridge.settings.enabled || !this.running) return cancelled;
     const turn = ++this.turn;
     if (delegationId === null) {
       this.liveClient?.beginTurn();
@@ -335,7 +340,12 @@ export class CapricornOrchestrator {
       captionPrimary: "", captionSecondary: transcriptTail(utterance, 180)
     }, 4000);
     const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry);
-    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return null;
+    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return cancelled;
+    const chat = decision.route === "chat_only" && delegationId === null;
+    if (chat && !this.liveClient?.isReady) {
+      await this.refreshHud(true);
+      return { result: "unavailable", reply: "" };
+    }
     this.activeVoiceMood = decision.animation;
     this.activeGlitchLevel = decision.glitchLevel;
 
@@ -349,42 +359,39 @@ export class CapricornOrchestrator {
       });
     }
 
-    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return null;
-    if (decision.route === "chat_only" && delegationId === null) {
-      if (!this.liveClient?.isReady) return null;
+    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return cancelled;
+    if (chat) {
+      if (!this.liveClient?.isReady) return { result: "unavailable", reply: "" };
       this.liveClient.appendThinking(
         `宿主刚刚在脑内对你说：「${utterance}」。请严格以摩羯（Capri）的口吻开口回应。`,
         null
       );
-      return "";
+      return { result: "accepted", reply: "" };
     }
 
-    const outcomeFact =
+    const outcome =
       decision.route === "fast_action"
         ? await this.piAgent.executeDeterministicFastTrack(utterance)
         : await this.piAgent.executePlayerIntent(utterance);
 
-    const isolatedFact = await this.decisionRouter.isolateWorldOutcome(
-      outcomeFact,
-      "摩羯顺着共用的神经回路完成了系统改写。"
-    );
+    const receipt: TurnReceipt = {
+      result: outcome.ok ? "accepted" : "failed",
+      reply: await this.decisionRouter.isolateWorldOutcome(outcome.worldFact, "还没有收到明确的行动结果。")
+    };
 
-    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return isolatedFact;
+    if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return receipt;
     if (this.liveClient?.isReady) {
-      this.liveClient.appendCommentary(isolatedFact, delegationId);
-    } else {
-      const replyAnimation =
-        decision.animation === "blackwall_breach" && this.bridge.settings.allowBlackwall
-          ? "blackwall_breach"
-          : "playful";
-      await this.showActivity({
-        animation: replyAnimation,
-        speaker: "capri",
-        captionPrimary: transcriptTail(isolatedFact, 600)
-      }, 4000);
+      this.liveClient.appendCommentary(receipt.reply, delegationId);
+      return receipt;
     }
-
-    return isolatedFact;
+    const breach = decision.animation === "blackwall_breach" && this.bridge.settings.allowBlackwall;
+    await this.showActivity({
+      animation: !outcome.ok ? "idle" : breach ? "blackwall_breach" : "playful",
+      glitchLevel: outcome.ok ? decision.glitchLevel : 0,
+      speaker: "capri",
+      captionPrimary: transcriptTail(receipt.reply, 600)
+    }, 4000);
+    return receipt;
   }
 
   async stop(): Promise<void> {

@@ -226,6 +226,15 @@ local function collectLiveNearbyNpcs(player, radius)
     return out
 end
 
+-- Several CET setters return no value. A successful call confirms submission only.
+local function submit(request, message, data)
+    local ok, result = pcall(request)
+    if not ok or result == false then
+        return { ok = false, worldFact = "游戏未确认这次操作，请先检查当前状态。", data = {} }
+    end
+    return { ok = true, worldFact = message, data = data }
+end
+
 function M.execute(action, args)
     args = type(args) == "table" and args or {}
 
@@ -345,114 +354,70 @@ function M.execute(action, args)
         if itemId == "" then
             return { ok = false, worldFact = "装备标识为空，无法写入背包。", data = {} }
         end
-        pcall(function()
-            Game.AddToInventory(itemId, qty)
-        end)
-        return {
-            ok = true,
-            worldFact = string.format("已将 %d 件「%s」同步进宿主的随身背包。", qty, label),
-            data = { itemId = itemId, quantity = qty }
-        }
+        return submit(function()
+            return Game.AddToInventory(itemId, qty)
+        end, string.format("已请求将 %d 件「%s」放入随身背包。", qty, label), { itemId = itemId, quantity = qty })
     end
 
     if action == "add_eddies" then
         local amount = math.floor(tonumber(args.amount) or 0)
-        if amount >= 0 then
-            pcall(function()
-                Game.AddToInventory("Items.money", amount)
-            end)
-            return {
-                ok = true,
-                worldFact = string.format("已向宿主账户划入 %d 欧金。", amount),
-                data = { amount = amount }
-            }
-        end
-        pcall(function()
+        return submit(function()
+            if amount >= 0 then return Game.AddToInventory("Items.money", amount) end
             local ts = Game.GetTransactionSystem()
-            if ts then
-                ts:RemoveItemByTDBID(player, TweakDBID.new("Items.money"), math.abs(amount))
-            end
-        end)
-        return {
-            ok = true,
-            worldFact = string.format("已从宿主账户扣减 %d 欧金。", math.abs(amount)),
-            data = { amount = amount }
-        }
+            if not ts then return false end
+            return ts:RemoveItemByTDBID(player, TweakDBID.new("Items.money"), math.abs(amount))
+        end, string.format("已请求%s %d 欧金。", amount >= 0 and "转入" or "扣减", math.abs(amount)), { amount = amount })
     end
 
     if action == "spawn_vehicle" then
         local vehicleId = tostring(args.vehicleId or "Vehicle.v_sport1_rayfield_caliburn_player")
         local label = tostring(args.label or "载具")
-        pcall(function()
+        return submit(function()
             local vs = Game.GetVehicleSystem()
-            if vs then
-                vs:EnablePlayerVehicle(vehicleId, true, false)
-                vs:TogglePlayerActiveVehicle(GarageVehicleID.Resolve(vehicleId), gamedataVehicleType.Car, true)
-                vs:SpawnPlayerVehicle(gamedataVehicleType.Car)
-            end
-        end)
-        return {
-            ok = true,
-            worldFact = string.format("已解锁并劫持信标召唤「%s」。", label),
-            data = { vehicleId = vehicleId }
-        }
+            if not vs or vs:EnablePlayerVehicle(vehicleId, true, false) == false then return false end
+            local garageId = GarageVehicleID.Resolve(vehicleId)
+            if vs:TogglePlayerActiveVehicle(garageId, gamedataVehicleType.Car, true) == false then return false end
+            return vs:SpawnPlayerVehicle(gamedataVehicleType.Car)
+        end, string.format("已请求召唤「%s」。", label), { vehicleId = vehicleId })
     end
 
     if action == "modify_vital" then
         local hpPct = math.max(1, math.min(100, tonumber(args.healthPercent) or 100))
-        pcall(function()
+        return submit(function()
             local pools = Game.GetStatPoolsSystem()
             local eid = player:GetEntityID()
-            if pools and eid then
-                pools:RequestSettingStatPoolValue(eid, gamedataStatPoolType.Health, hpPct, player, true)
-                if args.restoreStamina ~= false then
-                    pools:RequestSettingStatPoolValue(eid, gamedataStatPoolType.Stamina, 100, player, true)
-                end
+            if not pools or not eid then return false end
+            if pools:RequestSettingStatPoolValue(eid, gamedataStatPoolType.Health, hpPct, player, true) == false then
+                return false
             end
-        end)
-        return {
-            ok = true,
-            worldFact = string.format("宿主生物监测仪生命值已调节至 %d%%。", math.floor(hpPct)),
-            data = { healthPercent = hpPct }
-        }
+            if args.restoreStamina ~= false then
+                return pools:RequestSettingStatPoolValue(eid, gamedataStatPoolType.Stamina, 100, player, true)
+            end
+        end, string.format("已请求将生命值调节至 %d%%。", math.floor(hpPct)), { healthPercent = hpPct })
     end
 
     if action == "set_wanted_level" then
         local stars = math.max(0, math.min(5, math.floor(tonumber(args.stars) or 0)))
-        pcall(function()
+        return submit(function()
             local ps = Game.GetPreventionSystem()
-            if ps then
-                if stars == 0 and type(ps.ClearWantedLevel) == "function" then
-                    ps:ClearWantedLevel()
-                elseif type(ps.ChangeHeatStage) == "function" then
-                    ps:ChangeHeatStage(EPreventionHeatStage[stars + 1] or stars, "CapricornOverride")
-                end
-            end
-        end)
-        return {
-            ok = true,
-            worldFact = stars == 0 and "已抹除宿主在 NCPD 调度子网中的通缉星级。" or string.format("宿主当前 NCPD 通缉星级已设为 %d 星。", stars),
-            data = { stars = stars }
-        }
+            if not ps then return false end
+            if stars == 0 and type(ps.ClearWantedLevel) == "function" then return ps:ClearWantedLevel() end
+            if type(ps.ChangeHeatStage) ~= "function" then return false end
+            return ps:ChangeHeatStage(EPreventionHeatStage[stars + 1] or stars, "CapricornOverride")
+        end, string.format("已请求将 NCPD 通缉星级调整为 %d 星。", stars), { stars = stars })
     end
 
     if action == "set_time_weather" then
-        if args.hour ~= nil then
-            local hour = math.floor(tonumber(args.hour) or 12)
-            pcall(function()
-                Game.GetTimeSystem():SetGameTimeByHMS(hour, 0, 0)
-            end)
-        end
-        if type(args.weatherId) == "string" and args.weatherId ~= "" then
-            pcall(function()
-                Game.GetWeatherSystem():SetWeather(args.weatherId, 2.0, 0)
-            end)
-        end
-        return {
-            ok = true,
-            worldFact = "夜之城时间与气象参数已在宿主感知层同步更新。",
-            data = {}
-        }
+        return submit(function()
+            if args.hour ~= nil then
+                local hour = math.floor(tonumber(args.hour) or 12)
+                if Game.GetTimeSystem():SetGameTimeByHMS(hour, 0, 0) == false then return false end
+            end
+            if type(args.weatherId) == "string" and args.weatherId ~= "" then
+                return Game.GetWeatherSystem():SetWeather(args.weatherId, 2.0, 0)
+            end
+            return args.hour ~= nil
+        end, "已提交夜之城环境调整请求。", {})
     end
 
     if action == "teleport" then
@@ -460,37 +425,27 @@ function M.execute(action, args)
         local y = tonumber(args.y) or 0
         local z = tonumber(args.z) or 0
         local label = tostring(args.label or "目标位置")
-        pcall(function()
+        return submit(function()
             local dest = Vector4.new(x, y, z, 1.0)
             local rot = player:GetWorldOrientation():ToEulerAngles()
-            Game.GetTeleportationFacility():Teleport(player, dest, rot)
-        end)
-        return {
-            ok = true,
-            worldFact = string.format("已将宿主传送至「%s」。", label),
-            data = { label = label }
-        }
+            return Game.GetTeleportationFacility():Teleport(player, dest, rot)
+        end, string.format("已请求传送至「%s」。", label), { label = label })
     end
 
     if action == "set_quest_fact" then
         local factName = tostring(args.factName or "")
         local val = math.floor(tonumber(args.value) or 0)
-        pcall(function()
-            Game.GetQuestsSystem():SetFactStr(factName, val)
-        end)
-        return {
-            ok = true,
-            worldFact = string.format("记忆印记节点已更新为 %d。", val),
-            data = { factName = factName, value = val }
-        }
+        return submit(function()
+            return Game.GetQuestsSystem():SetFactStr(factName, val)
+        end, string.format("已请求将记忆印记节点更新为 %d。", val), { factName = factName, value = val })
     end
 
     if action == "get_quest_fact" then
         local factName = tostring(args.factName or "")
-        local currentVal = 0
-        pcall(function()
-            currentVal = Game.GetQuestsSystem():GetFactStr(factName) or 0
-        end)
+        local ok, currentVal = pcall(function() return Game.GetQuestsSystem():GetFactStr(factName) end)
+        if not ok or type(currentVal) ~= "number" then
+            return { ok = false, worldFact = "暂时无法读取这个记忆印记节点。", data = {} }
+        end
         return {
             ok = true,
             worldFact = string.format("当前记忆印记节点数值为 %d。", currentVal),

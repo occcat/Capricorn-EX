@@ -42,7 +42,8 @@ describe("Zero Host System Tools Security Isolation & PiGameAgent", () => {
       }
 
       const fastOutcome = await agent.executeDeterministicFastTrack("帮我清掉 NCPD 通缉星级");
-      expect(fastOutcome).toContain("NCPD");
+      expect(fastOutcome.ok).toBe(true);
+      expect(fastOutcome.worldFact).toContain("NCPD");
       agent.dispose();
     } finally {
       await rm(tempDir, { recursive: true, force: true });

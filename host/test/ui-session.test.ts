@@ -201,47 +201,16 @@ describe("Host and Studio feedback over real CET files", () => {
     }
   });
 
-  it("retains a local-only chat draft when no Live session can accept it", async () => {
+  async function localStudio() {
     const h = await setup();
     const orchestrator = new CapricornOrchestrator({
       soulPath: path.resolve(import.meta.dirname, "../../SOUL.md"),
       runtimeDir: h.sim.dataDir, ipcDir: h.sim.ipcDir, enableNativeAudio: false
     });
     cleanup.push(() => orchestrator.stop());
-    await orchestrator.start();
-    await h.sim.setOverlay(true);
-    await h.sim.tick({ delta: 0.1, ui: { tab: "chat", input: { textPrompt: "晚上好", send: true } } });
-    await vi.waitFor(async () => {
-      await orchestrator.tick();
-      expect((await h.snapshot()).studio.textPromptResult).toBe("unavailable");
-    });
-    await h.poll();
-    expect((await h.sim.evalModChunk('return require("modules/settings_ui").draftPrompt')).result).toBe("晚上好");
-    expect((await h.bridge.pollSettings()).textPrompt).toBe("");
-    await h.sim.setNativeOption("启用摩羯神经芯片同步", false);
-    await orchestrator.tick();
-    expect(orchestrator.bridge.currentHud).toMatchObject({ animation: "idle", captionSecondary: "" });
-  });
-
-  it("leaves the game unchanged for Blackwall questions and negatives while accepting an explicit pulse", async () => {
-    const h = await setup();
-    const orchestrator = new CapricornOrchestrator({
-      soulPath: path.resolve(import.meta.dirname, "../../SOUL.md"),
-      runtimeDir: h.sim.dataDir, ipcDir: h.sim.ipcDir, enableNativeAudio: false
-    });
-    cleanup.push(() => orchestrator.stop());
-    await h.sim.patchWorld({
-      position: { x: 0, y: 0, z: 0 }, blackwallPulseCount: 0,
-      npcs: [{
-        entityId: 7152, name: "守卫", archetype: "Agent", isHostile: true, isDead: false,
-        healthPercent: 100, maxHealth: 100, position: { x: 3, y: 1, z: 0 },
-        forward: { x: 1, y: 0, z: 0 }, statusEffects: []
-      }]
-    });
     await orchestrator.start();
     await h.sim.setOverlay(true);
     h.sim.startAutoTick();
-    const dispatch = vi.spyOn(orchestrator.bridge, "dispatchAction");
     const submit = async (textPrompt: string) => {
       const previous = (await h.snapshot()).studio.textPromptAck;
       await h.sim.tick({ delta: 0.1, ui: { tab: "chat", input: { textPrompt, send: true } } });
@@ -251,13 +220,68 @@ describe("Host and Studio feedback over real CET files", () => {
       });
       await h.poll();
     };
+    const draft = async () => (await h.sim.evalModChunk('return require("modules/settings_ui").draftPrompt')).result;
+    return { ...h, orchestrator, submit, draft };
+  }
+
+  it("retains a local-only chat draft when no Live session can accept it", async () => {
+    const h = await localStudio();
+    await h.submit("记住我喜欢雨夜");
+    expect((await h.snapshot()).studio.textPromptResult).toBe("unavailable");
+    expect(await h.draft()).toBe("记住我喜欢雨夜");
+    expect(h.orchestrator.memoryStore.count).toBe(0);
+    expect(h.orchestrator.bridge.currentHud.captionSecondary).toBe("");
+    expect((await h.bridge.pollSettings()).textPrompt).toBe("");
+    await h.sim.setNativeOption("启用摩羯神经芯片同步", false);
+    await h.orchestrator.tick();
+    expect(h.orchestrator.bridge.currentHud).toMatchObject({ animation: "idle", captionSecondary: "" });
+  });
+
+  it("retains rejected actions and never presents a missing game service or thrown error as a success", async () => {
+    const h = await localStudio();
+    await h.submit("召唤石中剑车");
+    expect((await h.snapshot()).studio.textPromptResult).toBe("accepted");
+    expect((await h.sim.getWorld()).spawnedVehicle).not.toBe("");
+    expect(await h.draft()).toBe("");
+    const world = await h.sim.getWorld();
+    const fault = await h.sim.evalModChunk(`
+      Game.GetVehicleSystem = function() return nil end
+      Game.AddToInventory = function(id)
+        if id == "Items.money" then return false end
+        error("internal detail must not reach the UI")
+      end
+    `);
+    expect(fault.ok).toBe(true);
+    for (const request of ["给我厄瑞玻斯", "给点钱", "叫车"]) {
+      await h.submit(request);
+      const state = await h.snapshot();
+      expect(state.studio.textPromptResult).toBe("failed");
+      expect(state.hud.captionPrimary).toContain("未确认");
+      expect(JSON.stringify(state)).not.toContain("internal detail");
+      expect(await h.draft()).toBe(request);
+    }
+    expect((await h.sim.getWorld()).inventory).toEqual(world.inventory);
+    expect((await h.sim.getWorld()).eddies).toEqual(world.eddies);
+  });
+
+  it("leaves the game unchanged for Blackwall questions and negatives while accepting an explicit pulse", async () => {
+    const h = await localStudio();
+    await h.sim.patchWorld({
+      position: { x: 0, y: 0, z: 0 }, blackwallPulseCount: 0,
+      npcs: [{
+        entityId: 7152, name: "守卫", archetype: "Agent", isHostile: true, isDead: false,
+        healthPercent: 100, maxHealth: 100, position: { x: 3, y: 1, z: 0 },
+        forward: { x: 1, y: 0, z: 0 }, statusEffects: []
+      }]
+    });
+    const dispatch = vi.spyOn(h.orchestrator.bridge, "dispatchAction");
     for (const query of ["黑墙是什么？", "别释放黑墙脉冲", "What is Blackwall Pulse?", "Don't trigger Blackwall"]) {
-      await submit(query);
+      await h.submit(query);
       expect((await h.snapshot()).studio.textPromptResult).toBe("unavailable");
     }
     expect(dispatch).not.toHaveBeenCalled();
     expect((await h.sim.getWorld()).blackwallPulseCount).toBe(0);
-    await submit("释放黑墙脉冲");
+    await h.submit("释放黑墙脉冲");
     expect(dispatch).toHaveBeenCalledOnce();
     expect((await h.sim.getWorld()).blackwallPulseCount).toBe(1);
     expect((await h.snapshot()).studio.textPromptResult).toBe("accepted");
