@@ -56,10 +56,8 @@ export class PiGameAgent {
 
     const emptyWorkspaceDir = path.join(this.options.runtimeDir, "sandbox-empty-cwd");
     const isolatedAgentDir = path.join(this.options.runtimeDir, "pi-agent-home");
-    const sessionDir = path.join(this.options.runtimeDir, "sessions");
     await mkdir(emptyWorkspaceDir, { recursive: true });
     await mkdir(isolatedAgentDir, { recursive: true });
-    await mkdir(sessionDir, { recursive: true });
 
     const modelRuntime = await ModelRuntime.create({
       authPath: path.join(isolatedAgentDir, "auth.json"),
@@ -108,7 +106,7 @@ export class PiGameAgent {
       excludeTools: [...FORBIDDEN_HOST_SYSTEM_TOOLS],
       customTools: gameTools.map((tool) => tool.piTool),
       resourceLoader: loader,
-      sessionManager: SessionManager.create(emptyWorkspaceDir, sessionDir),
+      sessionManager: SessionManager.inMemory(emptyWorkspaceDir),
       settingsManager
     });
 
@@ -140,6 +138,7 @@ export class PiGameAgent {
       return this.executeDeterministicFastTrack(utterance);
     }
 
+    const session = this.session;
     const failed = new Set<string>();
     const unsubscribe = this.session.subscribe(event => {
       if (event.type === "tool_execution_start" && failed.delete(event.toolName)) this.retries++;
@@ -151,7 +150,8 @@ export class PiGameAgent {
     } finally {
       unsubscribe();
     }
-    const rawAssistantText = this.session.getLastAssistantText() ?? "";
+    if (this.session !== session) return { ok: false, worldFact: "会话已切换。" };
+    const rawAssistantText = session.getLastAssistantText() ?? "";
     return {
       ok: !failed.size && Boolean(rawAssistantText.trim()),
       worldFact: failed.size ? "部分操作未确认，请先检查当前状态。" : rawAssistantText || "还没有收到明确的行动结果。"
