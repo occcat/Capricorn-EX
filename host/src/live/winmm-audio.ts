@@ -16,7 +16,7 @@ export function computePcm16AudioLevel(pcmBytes: Buffer): number {
 const POWERSHELL_WINMM_BRIDGE_CS = `
 Add-Type -TypeDefinition @"
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -59,6 +59,28 @@ public class CapricornWinMmBridge {
   [DllImport("winmm.dll")] public static extern int waveOutReset(IntPtr hWaveOut);
   [DllImport("winmm.dll")] public static extern int waveOutClose(IntPtr hWaveOut);
 
+  [DllImport("winmm.dll")] public static extern int waveOutUnprepareHeader(IntPtr device, IntPtr header, int size);
+  [DllImport("winmm.dll")] public static extern int waveInUnprepareHeader(IntPtr device, IntPtr header, int size);
+  [DllImport("winmm.dll")] public static extern int waveInReset(IntPtr device);
+  private static readonly Queue<IntPtr> playing = new Queue<IntPtr>();
+  private static readonly List<IntPtr> recording = new List<IntPtr>();
+  private static int queuedBytes;
+
+  private static void FreeBuffer(IntPtr ptr) {
+    Marshal.FreeHGlobal(Marshal.PtrToStructure<WAVEHDR>(ptr).lpData);
+    Marshal.FreeHGlobal(ptr);
+  }
+
+  private static void Reclaim() {
+    while (playing.Count > 0) {
+      var ptr = playing.Peek();
+      var header = Marshal.PtrToStructure<WAVEHDR>(ptr);
+      if ((header.dwFlags & 1) == 0 || waveOutUnprepareHeader(hOut, ptr, Marshal.SizeOf<WAVEHDR>()) != 0) return;
+      queuedBytes -= (int)header.dwBufferLength;
+      FreeBuffer(playing.Dequeue());
+    }
+  }
+
   private static IntPtr hIn = IntPtr.Zero;
   private static IntPtr hOut = IntPtr.Zero;
   private static WaveCallback inCb;
@@ -89,7 +111,7 @@ public class CapricornWinMmBridge {
     });
 
     if (waveInOpen(out hIn, -1, ref fmt, inCb, IntPtr.Zero, 0x00030000) == 0) {
-      int chunkBytes = 4800;
+      int chunkBytes = 960;
       for (int i = 0; i < 4; i++) {
         IntPtr dataPtr = Marshal.AllocHGlobal(chunkBytes);
         WAVEHDR hdr = new WAVEHDR();
@@ -97,7 +119,8 @@ public class CapricornWinMmBridge {
         hdr.dwBufferLength = (uint)chunkBytes;
         IntPtr hdrPtr = Marshal.AllocHGlobal(Marshal.SizeOf<WAVEHDR>());
         Marshal.StructureToPtr(hdr, hdrPtr, false);
-        waveInPrepareHeader(hIn, hdrPtr, Marshal.SizeOf<WAVEHDR>());
+        if (waveInPrepareHeader(hIn, hdrPtr, Marshal.SizeOf<WAVEHDR>()) != 0) { FreeBuffer(hdrPtr); continue; }
+        recording.Add(hdrPtr);
         waveInAddBuffer(hIn, hdrPtr, Marshal.SizeOf<WAVEHDR>());
       }
       waveInStart(hIn);
@@ -106,8 +129,18 @@ public class CapricornWinMmBridge {
     Console.Out.WriteLine("READY");
     Console.Out.Flush();
 
-    string line;
-    while ((line = Console.In.ReadLine()) != null) {
+    var lines = new System.Collections.Concurrent.BlockingCollection<string>(64);
+    var reader = new Thread(() => {
+      string input;
+      while ((input = Console.In.ReadLine()) != null) lines.Add(input);
+      lines.CompleteAdding();
+    });
+    reader.IsBackground = true;
+    reader.Start();
+    while (!lines.IsCompleted) {
+      Reclaim();
+      string line;
+      if (!lines.TryTake(out line, 40)) continue;
       if (line == "QUIT") break;
       if (line == "FLUSH") {
         if (hOut != IntPtr.Zero) waveOutReset(hOut);
@@ -115,7 +148,7 @@ public class CapricornWinMmBridge {
       }
       if (line.StartsWith("PLAY:") && hOut != IntPtr.Zero) {
         byte[] pcm = Convert.FromBase64String(line.Substring(5));
-        if (pcm.Length == 0) continue;
+        if (pcm.Length == 0 || queuedBytes + pcm.Length > 96000) continue;
         IntPtr dataPtr = Marshal.AllocHGlobal(pcm.Length);
         Marshal.Copy(pcm, 0, dataPtr, pcm.Length);
         WAVEHDR hdr = new WAVEHDR();
@@ -123,14 +156,24 @@ public class CapricornWinMmBridge {
         hdr.dwBufferLength = (uint)pcm.Length;
         IntPtr hdrPtr = Marshal.AllocHGlobal(Marshal.SizeOf<WAVEHDR>());
         Marshal.StructureToPtr(hdr, hdrPtr, false);
-        waveOutPrepareHeader(hOut, hdrPtr, Marshal.SizeOf<WAVEHDR>());
-        waveOutWrite(hOut, hdrPtr, Marshal.SizeOf<WAVEHDR>());
+        if (waveOutPrepareHeader(hOut, hdrPtr, Marshal.SizeOf<WAVEHDR>()) != 0) { FreeBuffer(hdrPtr); continue; }
+        if (waveOutWrite(hOut, hdrPtr, Marshal.SizeOf<WAVEHDR>()) != 0) {
+          if (waveOutUnprepareHeader(hOut, hdrPtr, Marshal.SizeOf<WAVEHDR>()) == 0) FreeBuffer(hdrPtr);
+          continue;
+        }
+        queuedBytes += pcm.Length;
+        playing.Enqueue(hdrPtr);
       }
     }
 
     running = false;
-    if (hIn != IntPtr.Zero) { waveInStop(hIn); waveInClose(hIn); }
-    if (hOut != IntPtr.Zero) { waveOutReset(hOut); waveOutClose(hOut); }
+    if (hIn != IntPtr.Zero) {
+      waveInStop(hIn);
+      waveInReset(hIn);
+      foreach (var ptr in recording) if (waveInUnprepareHeader(hIn, ptr, Marshal.SizeOf<WAVEHDR>()) == 0) FreeBuffer(ptr);
+      waveInClose(hIn);
+    }
+    if (hOut != IntPtr.Zero) { waveOutReset(hOut); Reclaim(); waveOutClose(hOut); }
   }
 }
 "@
@@ -153,6 +196,8 @@ export class WinMmDuplexAudioBridge {
       windowsHide: true
     });
     this.child = proc;
+    proc.stdin.on("error", () => proc.kill());
+    proc.once("exit", () => { if (this.child === proc) this.child = undefined; });
 
     const rl = readline.createInterface({ input: proc.stdout });
     rl.on("line", (line) => {
@@ -167,6 +212,7 @@ export class WinMmDuplexAudioBridge {
 
   playPcmBase64(base64Pcm: string): void {
     if (!this.child || this.child.killed) return;
+    if (this.child.stdin.writableLength > 128000) return;
     this.child.stdin.write(`PLAY:${base64Pcm}\n`);
   }
 
@@ -177,12 +223,11 @@ export class WinMmDuplexAudioBridge {
 
   stop(): void {
     if (!this.child) return;
-    try {
-      this.child.stdin.write("QUIT\n");
-      this.child.kill();
-    } catch {
-      // Ignore exit race
-    }
+    const proc = this.child;
     this.child = undefined;
+    proc.stdin.end("QUIT\n");
+    const timeout = setTimeout(() => proc.kill(), 1200);
+    timeout.unref();
+    proc.once("exit", () => clearTimeout(timeout));
   }
 }

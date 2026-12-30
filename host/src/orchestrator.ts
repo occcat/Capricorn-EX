@@ -59,6 +59,10 @@ export class CapricornOrchestrator {
   private audioBridge: WinMmDuplexAudioBridge | undefined;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private activeTick: Promise<void> | undefined;
+  private micTimer: ReturnType<typeof setInterval> | undefined;
+  private retryAt = Number.POSITIVE_INFINITY;
+  private failures = 0;
+  private readonly delegations = new Set<string>();
   private controlPoll: Promise<void> | undefined;
   private pttDown = false;
   private motionUntilMs = 0;
@@ -224,18 +228,13 @@ export class CapricornOrchestrator {
       await this.bridge.updateStudio({ audioEnabled: this.audioBridge.start() });
     }
 
-    this.pollTimer = setInterval(() => {
-      // Keep the PTT release path independent of a slow Live reconnect or game command.
+    this.micTimer = setInterval(() => {
       if (this.controlPoll) return;
-      if (this.activeTick) {
-        this.controlPoll = this.bridge.pollSettings().then(() => {
-          this.syncMic();
-          return this.refreshHud();
-        })
-          .catch(() => this.liveClient?.setInputMuted(true))
-          .finally(() => { this.controlPoll = undefined; });
-        return;
-      }
+      this.controlPoll = this.bridge.pollSettings().then(() => this.syncMic())
+        .catch(() => this.liveClient?.setInputMuted(true))
+        .finally(() => { this.controlPoll = undefined; });
+    }, 20);
+    this.pollTimer = setInterval(() => {
       void this.tick().catch(() => {
         console.warn("[Capricorn-EX] Sync interrupted. Retrying on next poll.");
       });
@@ -252,7 +251,11 @@ export class CapricornOrchestrator {
     const open = this.micOpen();
     this.liveClient?.setInputMuted(!open);
     const pressed = open && this.bridge.settings.pickupMode === "ptt";
-    if (pressed && !this.pttDown) this.interruptPlayback();
+    if (pressed && !this.pttDown) {
+      this.turn += 1;
+      this.interruptPlayback();
+      this.liveClient?.beginTurn();
+    }
     this.pttDown = pressed;
   }
 
@@ -294,7 +297,7 @@ export class CapricornOrchestrator {
       this.interruptPlayback();
     }
     await this.refreshHud(enabledChanged || cleared);
-    if ((proxyUpdate.changed || voiceChanged || enabledChanged || cleared) && this.options.openAiApiKey) {
+    if ((proxyUpdate.changed || voiceChanged || enabledChanged || cleared || (settings.enabled && Date.now() >= this.retryAt)) && this.options.openAiApiKey) {
       if (settings.enabled) {
         await this.connectLiveSession();
       } else {
@@ -399,6 +402,8 @@ export class CapricornOrchestrator {
 
   async stop(): Promise<void> {
     this.running = false;
+    if (this.micTimer) clearInterval(this.micTimer);
+    this.retryAt = Number.POSITIVE_INFINITY;
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = undefined;
@@ -418,6 +423,9 @@ export class CapricornOrchestrator {
 
   private async connectLiveSession(): Promise<void> {
     if (!this.options.openAiApiKey) return;
+    this.retryAt = Number.POSITIVE_INFINITY;
+    this.turn += 1;
+    this.interruptPlayback();
     await this.bridge.updateStudio({ live: "connecting" });
     const memoryBlock = await this.memoryStore.formatPromptBlock("夜之城 偏好 武器 约定", 6);
     const instructions = [this.soulMarkdown.trim(), memoryBlock].filter(Boolean).join("\n\n");
@@ -431,6 +439,7 @@ export class CapricornOrchestrator {
       proxyController: this.proxyController,
       callbacks: {
         onStarted: () => {
+          this.failures = 0;
           this.syncMic();
           void this.bridge.updateStudio({ live: "ready" });
           void this.bridge.updateHud(
@@ -455,7 +464,7 @@ export class CapricornOrchestrator {
         },
         onAudioOutputDelta: (base64Pcm, audioLevel) => {
           const settings = this.bridge.settings;
-          if (!this.running || !settings.enabled) return;
+          if (!this.running || !settings.enabled || this.pttDown) return;
           this.voiceCloner.pushStreamingPcmBase64(
             base64Pcm,
             settings.voiceCloneProfile ?? "capri_zh",
@@ -464,9 +473,17 @@ export class CapricornOrchestrator {
           );
         },
         onClientDelegation: async (delegationId, latestUserTranscript) => {
-          await this.handleUserUtterance(latestUserTranscript || "查看宿主当前状态", delegationId);
+          if (this.delegations.has(delegationId) || !latestUserTranscript) return;
+          this.delegations.add(delegationId);
+          if (this.delegations.size > 256) this.delegations.delete(this.delegations.values().next().value!);
+          await this.handleUserUtterance(latestUserTranscript, delegationId);
+        },
+        onDisconnected: () => {
+          if (this.liveClient === nextClient) this.scheduleRetry();
         },
         onError: () => {
+          if (this.liveClient !== nextClient || !this.running) return;
+          this.turn += 1;
           this.interruptPlayback();
           void this.refreshHud(true);
           void this.bridge.updateStudio({ live: "error" });
@@ -478,7 +495,17 @@ export class CapricornOrchestrator {
     const previous = this.liveClient;
     this.liveClient = nextClient;
     await previous?.close();
-    await nextClient.connect();
+    if (!this.running) return;
+    await nextClient.connect().catch(() => {
+      if (this.liveClient === nextClient) this.scheduleRetry();
+    });
+  }
+
+  private scheduleRetry(): void {
+    if (!this.running || !this.bridge.settings.enabled || Number.isFinite(this.retryAt)) return;
+    this.retryAt = Date.now() + Math.min(8000, 250 * 2 ** Math.min(this.failures++, 5));
+    void this.bridge.updateStudio({ live: "error" });
+    void this.bridge.updateHud({ statusBadge: "RELIC LINK GLITCH" });
   }
 
   private handleGameEvents(events: readonly GameEvent[], chatterLevel: ChatterLevel): void {

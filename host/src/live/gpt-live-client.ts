@@ -19,6 +19,7 @@ export interface GptLiveCallbacks {
   onOutputTranscriptDelta: (delta: string, accumulated: string) => void;
   onAudioOutputDelta: (base64Pcm: string, audioLevel: number) => void;
   onClientDelegation: (delegationId: string, latestUserTranscript: string) => Promise<void>;
+  onDisconnected?: () => void;
   onError: (message: string) => void;
 }
 
@@ -153,7 +154,10 @@ export class GptLiveSessionClient {
             this.appendThinking("", delegationId);
             const utteranceSnapshot = this.inputTranscriptBuffer.trim();
             this.inputTranscriptBuffer = "";
-            void this.options.callbacks.onClientDelegation(delegationId, utteranceSnapshot);
+            void this.options.callbacks.onClientDelegation(delegationId, utteranceSnapshot)
+              .catch(() => {
+                if (this.socket === ws) this.appendCommentary("未确认行动结果，请检查当前状态。", delegationId);
+              });
           }
           return;
         }
@@ -184,6 +188,7 @@ export class GptLiveSessionClient {
         this.socket = undefined;
         this.started = false;
         this.options.callbacks.onError("Live disconnected");
+        this.options.callbacks.onDisconnected?.();
         reject(new Error("Live disconnected"));
       });
     });
