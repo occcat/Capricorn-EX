@@ -383,8 +383,8 @@ local function drawProxy(config, hud, host)
         note("hint_proxy_storage", true)
     end
     local url = M.draftCustomProxy:match("^%s*(.-)%s*$")
-    local valid = config.validProxy(url)
-    if url ~= "" and not valid then note("proxy_invalid", true) end
+    local valid, reason = config.validProxy(url)
+    if url ~= "" and not valid then note(reason or "proxy_invalid", true) end
     local apply, cancel = i18n.t("btn_apply"), i18n.t("btn_cancel")
     ImGui.BeginDisabled(not valid)
     local clicked = primaryButton(apply .. "###applyProxy", ImGui.CalcTextSize(apply) + 32)

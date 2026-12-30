@@ -125,8 +125,11 @@ describe("CET overlay layout and controls", () => {
     expect((await bridge.pollInputs()).settings.proxyMode).toBe("system");
     const invalid = await studio("proxy", { customProxyUrl: "socks5://127.0.0.1:1234", applyProxy: true });
     expect(invalid.textsDrawn.join(" ")).toContain("请输入有效");
+    const escaped = await studio("proxy", { customProxyUrl: "http://tester:private%@proxy.test:7890", applyProxy: true });
+    expect(escaped.textsDrawn.join(" ")).toContain("%25");
+    expect(JSON.stringify(escaped)).not.toContain("private");
     expect((await bridge.pollInputs()).settings.proxyMode).toBe("system");
-    const address = "https://example:private@proxy.test:7890";
+    const address = "https://example:private%25@proxy.test:7890";
     await studio("proxy", { customProxyUrl: address });
     await studio("chat", { language: 1 });
     const edited = await studio("proxy", { applyProxy: true });

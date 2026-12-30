@@ -42,12 +42,15 @@ describe("Host and Studio feedback over real CET files", () => {
     cleanup.push(() => proxy.close());
     await proxy.configure("system");
     expect(proxy.summaryBadge).toBe("SYSTEM");
-    for (const invalid of ["", "socks5://bad:7890", "http://127.0.0.1:65536", "http://proxy/path", "http://proxy?token=secret"]) {
+    for (const invalid of [
+      "", "socks5://bad:7890", "http://127.0.0.1:65536", "http://proxy/path", "http://proxy?token=secret",
+      "http://tester:bad%@proxy.test:7890", "http://%ff:private@proxy.test:7890"
+    ]) {
       expect(await proxy.configure("custom", invalid)).toMatchObject({
         changed: false, rejected: true, resolved: { mode: "system" }
       });
     }
-    const url = `http://tester:private@${"proxy-node.".repeat(12)}proxy.local:8080`;
+    const url = `http://tester:private%25@${"proxy-node.".repeat(12)}proxy.local:8080`;
     expect((await proxy.configure("custom", url)).changed).toBe(true);
     expect(proxy.snapshot.proxyUrl).toBe(url);
     await h.bridge.updateHud({ animation: "thinking" }, proxy.summaryBadge);

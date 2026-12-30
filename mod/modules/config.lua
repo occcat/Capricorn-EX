@@ -61,6 +61,10 @@ function M.validProxy(url)
     if #url > 256 or url:find("[%s\\?#]") then return false end
     local authority = url:lower():gsub("^https?://", ""):gsub("/$", "")
     if authority:find("/") then return false end
+    local credentials = authority:match("^([^@]+)@")
+    if credentials and credentials:gsub("%%%x%x", ""):find("%%") then
+        return false, "proxy_encoding"
+    end
     local endpoint = authority:gsub("^[^@]+@", "")
     local host, port = endpoint:match("^(.-):(%d+)$")
     if port and (tonumber(port) < 1 or tonumber(port) > 65535) then return false end

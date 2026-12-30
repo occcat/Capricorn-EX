@@ -27,6 +27,9 @@ export function normalizeHttpProxyUrl(raw: string | undefined): string | undefin
     const parsed = new URL(withScheme);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
     if (parsed.pathname !== "/" || parsed.port === "0") return undefined;
+    // URL accepts malformed escapes that the HTTP and WebSocket agents decode later.
+    decodeURIComponent(parsed.username);
+    decodeURIComponent(parsed.password);
     return parsed.toString().replace(/\/$/, "");
   } catch {
     return undefined;
