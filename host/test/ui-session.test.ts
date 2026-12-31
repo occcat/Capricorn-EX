@@ -223,6 +223,27 @@ describe("Host and Studio feedback over real CET files", () => {
     return { orchestrator, sessions, events, thoughts, commentary, delta, wss };
   }
 
+  it("routes spoken local commands through the Live socket and waits for a separate confirmation", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    await live.orchestrator.start();
+    expect(live.sessions[0]).toContain("绝不代替宿主确认");
+    await h.sim.patchWorld(presetWorld);
+    h.sim.startAutoTick();
+    const delegate = async (id: string, text: string) => {
+      live.delta("input_transcript", text);
+      [...live.wss.clients][0]!.send(JSON.stringify({ type: "session.delegation.created", delegation: { id } }));
+      await vi.waitFor(() => expect(live.commentary.at(-1)).toContain('"delegation_id":"' + id + '"'), { timeout: 4000 });
+      return live.commentary.at(-1);
+    };
+    expect(await delegate("travel", "摩羯，开启随行导览。")).toContain("导览已开启");
+    expect(await delegate("scout", "摩羯，潜入侦察！")).toContain("确认预案");
+    expect((await h.sim.getWorld()).devices[0]?.active).toBe(true);
+    expect(await delegate("commit", "摩羯，确认预案。")).toContain("已请求关闭摄像头");
+    expect((await h.sim.getWorld()).devices.map(d => d.active)).toEqual([false, true]);
+    expect(await delegate("again", "确认预案")).toContain("没有有效");
+  });
+
   it("recovers an unexpected close and ignores redelivered delegation IDs", async () => {
     const h = await setup();
     const live = await loopback(h.sim);
@@ -473,6 +494,18 @@ describe("Host and Studio feedback over real CET files", () => {
     const world = await h.sim.getWorld();
     expect(world.devices[0]?.active).toBe(true);
     expect(world.npcs[0]?.statusEffects).toEqual([]);
+  });
+
+  it("reports an unavailable delegation or a closed protocol locally with no dispatch", async () => {
+    const h = await localStudio();
+    const host = h.orchestrator;
+    const dispatch = vi.spyOn(host.bridge, "dispatchAction");
+    expect(await host.handleUserUtterance("早上好", "offline")).toContain("对话链路未接通");
+    await h.sim.evalModChunk('local cfg = require("modules/config") cfg.values.allowBlackwall = false cfg.syncToIpc()');
+    await host.tick();
+    expect(host.bridge.settings.allowBlackwall).toBe(false);
+    expect(await host.handleUserUtterance("黑墙协议现在能用吗？", "locked")).toContain("已锁闭");
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("retains a local-only chat draft when no Live session can accept it", async () => {
