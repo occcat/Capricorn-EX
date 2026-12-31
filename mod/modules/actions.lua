@@ -365,9 +365,15 @@ function M.execute(action, args, command)
         if itemId == "" then
             return { ok = false, worldFact = "装备标识为空，无法写入背包。", data = {} }
         end
+        local function quantity()
+            local ref = ItemID.FromTDBID(TweakDBID.new(itemId))
+            return Game.GetTransactionSystem():GetItemQuantity(player, ref)
+        end
+        local before = quantity()
         return submit(function()
             return Game.AddToInventory(itemId, qty)
-        end, string.format("已请求将 %d 件「%s」放入随身背包。", qty, label), { itemId = itemId, quantity = qty })
+        end, string.format("已请求将 %d 件「%s」放入随身背包。", qty, label),
+            { itemId = itemId, quantity = qty }, function() return quantity() == before + qty end)
     end
 
     if action == "add_eddies" then
