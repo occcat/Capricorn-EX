@@ -60,12 +60,12 @@ flowchart LR
 - **设置面板双向锁闭与防脚本绕过**：
   - 游戏设置项「允许黑墙协议与侵蚀投影」（`allowBlackwall`）同步至 `mod-settings.json` 后，当 `allowBlackwall = false` 时，不仅 `cp2077_blackwall_pulse` 拒绝执行，`CyberpunkGameMcpServer` 还会对 `cp2077_lua_codemode` 入参执行反绕过拦截（阻断 `capri.blackwall` / `capri:blackwall` 与 `HauntedBlackwallForceKill` 调用），并在 `optimized` 模式下返回结构化 `recoveryHint` 引导代理降级为 `capri.collapse` / `capri.blind` 等非黑墙手段。
 
-### 2.2 9 态程序化全息摩羯 HUD 与双设置入口（`mod/`）
+### 2.2 正面 2D 全息 HUD 与双设置入口（`mod/`）
 
 - **单帧预算保护**：所有网络与音频 I/O 均在游戏进程外的 `host/` 完成；CET `onUpdate` 仅以 20Hz 消费本地 `ipc/` 队列、2Hz 输出玩家遥测快照。
-- **9 态程序化全息摩羯 HUD（`mod/modules/hud.lua`）**：基于 CET `sol_imgui` 受支持控件与色彩栈，在 `onDraw` 中绘制 `idle`、`listening`、`speaking`、`thinking`、`playful`、`teasing`、`combat_high`、第 4 集真身彩蛋 `swarm_eyes` 以及**第 9 态 `blackwall_breach`**：
+- **九态立绘动画**由 [HUD](../mod/modules/hud.lua) 和[立绘模块](../mod/modules/portrait.lua) 在 `onDraw` 中绘制。动画按时间采样姿态、平滑现有音量信号，按屏幕坐标分层绘制同一张 PNG。镜头和世界坐标不参与投影。
   - HUD 按当前分辨率和字体计算停靠位置与字幕行数。标题、连接徽标与说话人标签随界面语言切换。禁用黑墙时，`blackwall_breach` 回退到 `combat_high`。
-  - Host 分别管理短暂动作、对话字幕与战斗警报的时限。Mod 以预览首个绘制帧为计时起点，4 秒后恢复当前状态。实际效果见 [界面验收记录](ui-review.md)。
+  - Host 分别管理短暂动作、对话字幕与战斗警报的时限。Mod 以预览首个绘制帧为计时起点，4 秒后恢复当前状态。实际效果见[立绘与动画](portrait-hud.md)。
 - **双入口设置同步（`mod/modules/settings_ui.lua`）** 由 Studio 和 Native Settings 共用默认值、枚举、范围与保存逻辑。原生菜单 `Mods → Capricorn-EX` 注册 17 项设置和预览、清空两个按钮。Studio 独立提供全部设置、文字对话与代理地址编辑。Host 通过 [本地 IPC](protocol-and-proxy.md) 返回状态和回执。
 
 ## 3. 语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙
