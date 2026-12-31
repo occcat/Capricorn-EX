@@ -468,7 +468,7 @@ async function main(): Promise<void> {
     agent.dispose();
 
     const report = {
-      version: "0.3.0",
+      version: "0.4.0",
       platform: process.platform,
       soulFound: existsSync(soulPath),
       openAiKeyConfigured: Boolean(process.env.OPENAI_API_KEY),

@@ -1,10 +1,11 @@
-[size=6][b]Capricorn-EX v0.3.0 — 摩羯 (Project Capricorn) Live Voice Clone & Blackwall Companion[/b][/size]
+[size=6][b]Capricorn-EX v0.4.0 — 摩羯 (Project Capricorn) Live Voice Clone & Blackwall Companion[/b][/size]
 [i]"We're sharing the same pink and squishy CPU. Relax — I'm willing to ride shotgun."[/i]
 
 受《赛博朋克：边缘行者 2》荒坂「摩羯计划（Project Capricorn）」与《往日之影》黑墙协议启发打造的《赛博朋克 2077》脑内全双工实时语音伴侣 Mod。基于 OpenAI GPT-Live + Windows DirectML 本地实时摩羯声纹克隆、九态 Relic 脑机/黑墙 DSP、Decisions 人设隔离架构、纯游戏沙箱 Pi Agent（默认 [font=Courier New]gpt-6.2-sol[/font]）与原生 Skill Over MCP 驱动，配有九态程序化全息动画 HUD 与原生 Mods 设置页。
 
-[size=5][b]核心特性 (v0.3.0 新增 DirectML 本地摩羯声纹克隆与九态脑机黑墙 DSP)[/b][/size]
+[size=5][b]核心特性[/b][/size]
 [list]
+[*][b]九态全息立绘[/b] 摩羯始终正对玩家，嘴形与声波跟随说话音量。在 Capricorn-EX Studio 的 HUD 页可以逐个预览九种动作。
 [*][b]本地 DirectML 实时摩羯声纹克隆（零 Python 守护进程）[/b]：Windows 进程内直接驱动 OpenVoice V2 ONNX（AMD / NVIDIA / Intel 显卡 DirectML 硬件加速，RX 9070 XT 实测 400ms 语音块仅耗时 17.2ms，自动回退 CPU），内置中配（capri_zh）、日配古贺葵风格（capri_jp）、英配 Brittany Lauda 风格（capri_en）三套 256 维声纹，并支持拖入 [font=Courier New]voices\capri-reference.wav[/font] 一键零样本热克隆 1:1 动画原版音色。
 [*][b]九态联动 Relic 脑机芯片与黑墙侵蚀实时 DSP[/b]：24kHz 实时骨传导滤波与 11.5ms 神经微重影；进入第 4 集「多眼真身（swarm_eyes）」时自动切入双路异步颗粒移调复调合唱，进入第 9 态「黑墙侵蚀（blackwall_breach）」时叠加次谐波环形调制与数字比特破碎。
 [*][b]全双工脑内语音互动[/b]：支持按键说话（PTT）与自由麦（VAD），5ms 零残留即时打断，摩羯以符合原著灵魂设定（SOUL.md）的红衣少女语气实时回应。
@@ -15,16 +16,16 @@
 
 [size=5][b]前置依赖[/b][/size]
 [list]
-[*][b]必选[/b]：Cyber Engine Tweaks (v1.30+，已在 v1.38.1 及无头 LuaJIT 2.1 引擎验证)
+[*][b]必选[/b] Cyber Engine Tweaks v1.38+
 [*][b]推荐（可选）[/b]：Native Settings UI (v1.96+，用于开启主菜单与暂停菜单原生 Mods 设置页；未安装时自动回退至 CET 控制台内置设置窗口)
 [*][b]宿主运行环境[/b] Windows 10/11 (x64) 和 Node.js 22.19.0 或更高版本。在线对话需要自己的 OpenAI API Key。
 [/list]
 
 [size=5][b]安装步骤[/b][/size]
 [list=1]
-[*]使用 Vortex 安装 [b]Capricorn-EX-CET-Mod-v0.3.0.zip[/b]，或将其解压到《赛博朋克 2077》游戏根目录。
-[*]解压 [b]Capricorn-EX-Companion-Host-v0.3.0.zip[/b]。在解压后的 [font=Courier New]Capricorn-EX-Host[/font] 目录执行 [font=Courier New]npm.cmd --prefix host ci --omit=dev[/font] 安装依赖，再执行 [font=Courier New]node host\dist\cli.js doctor[/font] 检查环境。
+[*]使用 Vortex 安装 [b]Capricorn-EX-CET-Mod-v0.4.0.zip[/b]，或将其解压到《赛博朋克 2077》游戏根目录。
+[*]解压 [b]Capricorn-EX-Companion-Host-v0.4.0.zip[/b]。进入 [font=Courier New]Capricorn-EX-Host[/font]，双击 [font=Courier New]scripts\setup-host.cmd[/font] 安装基础依赖并检查环境。
 [*]将 [font=Courier New].env.example[/font] 复制为 [font=Courier New].env[/font] 并填入你的 [font=Courier New]OPENAI_API_KEY[/font]。
-[*]（可选，开启本地摩羯声纹克隆）在解压目录运行 [font=Courier New]powershell -ExecutionPolicy Bypass -File scripts\download-voice-models.ps1[/font] 拉取 OpenVoice V2 ONNX 权重；如需 1:1 复刻原片干声，将 10~30 秒摩羯人声放入 [font=Courier New]voices\capri-reference.wav[/font] 并双击 [font=Courier New]scripts\enroll-voice.cmd[/font]。
+[*]如需本地声纹，先执行 [font=Courier New]scripts\setup-host.cmd --voice[/font]。安装 Python 后运行 [font=Courier New]powershell -ExecutionPolicy Bypass -File scripts\download-voice-models.ps1[/font]，再按 [font=Courier New]voices\README.md[/font] 准备参考音频。
 [*]双击运行 [font=Courier New]scripts\start-host.cmd[/font]（自动探测 Steam / GOG 游戏目录），启动游戏即可在「Mods -> Capricorn-EX」中实时切换摩羯声纹档位、脑机芯片音效、黑墙协议与系统代理设置。
 [/list]
