@@ -98,7 +98,7 @@ describe("HeadlessCetSimulator End-to-End CET Runtime & RED4 World Verification"
     expect(frame.windowsDrawn).toContain("##CapricornEX_RelicHUD");
     expect(frame.windowsDrawn).toContain("Capricorn-EX Studio  ·  摩羯控制台###CapricornEXStudio");
     expect(frame.logs).toEqual([]);
-    expect(frame.uiTrace.filter((item) => item.kind === "rect").length).toBeGreaterThan(8);
+    expect(frame.uiTrace.some((item) => item.kind === "image" && item.label === "assets/capri.png")).toBe(true);
     expect(frame.colorButtonsDrawn).toBe(0);
     expect(frame.textsDrawn).toContain("CAPRI  //  待机");
   });

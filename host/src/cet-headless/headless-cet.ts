@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { copyFile, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -222,6 +222,12 @@ export class HeadlessCetSimulator {
       mkdir(this.ipcDir, { recursive: true }),
       mkdir(this.dataDir, { recursive: true }),
     ]);
+    // Match a CET installation without exposing the source tree to sandbox I/O.
+    const portrait = join(this.modRoot, "assets", "capri.png");
+    if (this.ownsSandboxRoot && existsSync(portrait)) {
+      await mkdir(join(this.sandboxRoot, "assets"), { recursive: true });
+      await copyFile(portrait, join(this.sandboxRoot, "assets", "capri.png"));
+    }
 
     const runtimeScript = resolveCetRuntimeScript();
     const luajitBin = resolveLuajitBinary(this.options.luajitPath);

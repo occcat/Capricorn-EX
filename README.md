@@ -66,7 +66,7 @@ npm start
 喂，摩羯，条子追上来了！帮我把通缉清掉，再给我背包里塞一把趁手的武士刀！
 ```
 
-摩羯的全息头像会立刻切入倾听声波与神经同步矩阵，一边嘴碎吐槽你的驾驶技术，一边抹平你的 NCPD 通缉星级并把不朽武士刀送进你的背包。
+摩羯听到你开口时，立绘会微微抬起，绿色波纹向内收拢。她回应时，三角嘴和右侧声波会跟着音量变化。
 
 ### 战斗提醒
 
@@ -104,7 +104,7 @@ npm start
 | **语音驱动 CET Lua Code Mode 与双层黑墙安全防火墙** | 单次调用 `cp2077_lua_codemode` 即可组合 31 个 `capri.*` RED4 战术辅助 API（瘫痪监控、异常状态注入、斯安威斯坦时停、敌后背刺折跃、只读 TweakDB 自省等），由「宿主词法扫描 + CET `LuaSandbox.cpp` 词法遮蔽 + 50,000 步配额熔断」双层防火墙严密守护。 |
 | **原生 Skill Over MCP 渐进式战术手册供给** | Game MCP Server 原生暴露 `skill://capricorn-ex/{skillName}/SKILL.md` 资源与模板、带 `objective` 参数的 `prompts/*` 以及 `cp2077_read_skill` 工具，配合结构化 `recoveryHint` 自愈指引，让 `gpt-6.2-sol` 按需装载精确图鉴 ID 与沙箱红线，零试错一次命中。 |
 | **100% 纯游戏沙箱 Pi Agent + Decisions 人设输出隔离** | 显式以 `noTools: "builtin"` 启动 `@earendil-works/pi-coding-agent` 并配 `assertZeroHostSystemTools` 硬熔断断言，物理剥离 `bash`、`read`、`write` 等全部宿主机系统工具；工具层的 `Items.*`、`capri.*`、`BaseStatusEffect.*` 与错误码经 `PersonaIsolationGate` 净化为芯片体感事实后才交由摩羯转述。 |
-| **9 态程序化全息 Relic 动画 HUD + 无头 LuaJIT 2.1 四级测试** | 在 CET `onDraw` 周期内绘制 9 种全息状态（含第 4 集「多眼真身」`swarm_eyes` 与第 9 态「黑墙侵蚀」`blackwall_breach`）；配套独立无头 LuaJIT 2.1 CET 仿真器与 24 场景隔离 `pi`（`gpt-6.2-sol`）A/B 盲测体系，内置原生设置页一键跟随系统代理。 |
+| **九态 2D 全息 HUD** | 一张透明正面贴图分层绘制，语音音量控制口型和声波。可在工作台预览九种动作并分别关闭多眼与黑墙特效。 |
 
 ## Capricorn-EX 与传统方案的对比
 
@@ -176,17 +176,23 @@ flowchart TB
 
 ## 摩羯的九种全息动画状态
 
-| 状态名 | 触发时机 | 游戏内视觉表现 |
+![摩羯正面立绘、语音波形和双方字幕的本地渲染](docs/assets/portrait-hud.png)
+
+摩羯使用一张透明 2D 贴图。她在屏幕上始终正对玩家，转动镜头、上下车、切换停靠角都不会翻转或拉伸立绘。打开 **Capricorn-EX Studio → HUD** 可以逐个预览，每次持续 4 秒。关闭实时字幕后立绘仍然可见。
+
+| 状态 | 出现时机 | 画面变化 |
 |---|---|---|
-| `idle` | 日常待机巡航 | 绯红全息短发随正弦波轻柔呼吸浮动，自然周期眨眼与微弱 Relic 扫描线 |
-| `listening` | 玩家按住 PTT 或开口说话 | 青色神经拾音脉冲环向外扩散，眼神切换为高敏青红追踪态 |
-| `speaking` | 摩羯实时语音输出中 | 嘴部开合与底部 5 段全息频谱柱跟随 24kHz PCM 实时音量包络同步跳动 |
-| `thinking` | 后台检索图鉴或执行战术编排 | 4 枚青色荒坂数据节点围绕全息核心高速公转 |
-| `playful` | 闲聊调侃、刷出好装备 | 弯月笑眼与轻快浮动节奏 |
-| `teasing` | 毒舌嘲笑宿主吃瘪或高故障度 | 不对称坏笑半眯眼，叠加青红双色微错位全息残影 |
-| `combat_high` | 拔枪进入交火、高星通缉 | 高频赤红警戒光环脉动，眼神凌厉放大 |
-| `swarm_eyes` | 宿主濒死重伤或提及灵魂杀手真相 | **第 4 集彩蛋（可在设置关闭）**：剧烈色差抖动，轮廓膨胀为布满 17 只异步眨动猩红与暗金复眼的集群真身 |
-| `blackwall_breach` | 释放黑墙脉冲、配装黑墙禁忌武装或渗透黑墙裂隙 | **第 9 态黑墙侵蚀（可在设置关闭）**：黑曜石底色上垂落 7 列深红黑墙数据流与青红撕裂残影边框，核心浮现高能猩红竖瞳裂隙（关闭黑墙开关时自动回退为 `combat_high`） |
+| `idle` | 待机 | 轻微悬浮、眨眼，红绿碎片分开漂移。台词过期后收起字幕 |
+| `listening` | 按住说话或拾音中 | 身体抬起，绿色波纹向内收拢 |
+| `speaking` | 摩羯说话 | 三角嘴、瞳孔和声波跟随语音音量 |
+| `thinking` | 等待回应 | 先下沉再抬起，三枚菱形依次跃动 |
+| `playful` | 俏皮回应 | 双眼弯起，连续弹跳两次，星芒上浮 |
+| `teasing` | 调侃 | 单眼眨动，闪光掠过，发梢短暂出现残影 |
+| `combat_high` | 战斗警报 | 碎片迅速张开，红色警戒线靠近躯干 |
+| `swarm_eyes` | 多眼特效 | 八枚眼睛在红发中依次睁开并交错眨动，关闭后回退到调侃 |
+| `blackwall_breach` | 黑墙侵蚀 | 红色数据流从背后下落，轮廓短暂错位。关闭后回退到战斗警报 |
+
+[动画设计、素材路径与验收步骤](docs/portrait-hud.md)
 
 ## 开发、分级测试与 Nexus Mods 打包
 
@@ -209,7 +215,8 @@ node scripts/pack-nexus.mjs
 
 ## 文档索引
 
-- [界面审查与验收记录](docs/ui-review.md) 包含 HUD 修复前后对照、工作台预览和实机检查清单。
+- [摩羯立绘与动画](docs/portrait-hud.md) 包含当前版本的工作台、贴图安装路径和实机检查清单。
+- [首轮界面审查记录](docs/ui-review.md) 包含早期头像版本的布局问题与对应回归用例。
 - [`SOUL.md`](SOUL.md)：摩羯（Project Capricorn）完整角色灵魂设定与人设输出红线
 - [`voices/README.md`](voices/README.md)：本地 DirectML OpenVoice V2 零样本摩羯原版干声注册与游戏内热切换指南
 - [`AGENTS.md`](AGENTS.md)：仓库工程纪律、分支/Commit 规范、代码风格与分级测试总纲

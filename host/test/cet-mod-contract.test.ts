@@ -15,6 +15,7 @@ const LUA_FILES = [
   "modules/lua_sandbox.lua",
   "modules/actions.lua",
   "modules/hud.lua",
+  "modules/portrait.lua",
   "modules/settings_ui.lua"
 ] as const;
 
@@ -36,6 +37,7 @@ describe("CET Lua Mod Sandbox Safety & Protocol Contract", () => {
   // Aligns all 9 Capri animation states (including blackwall_breach) and GAME_ACTION_NAMES (including blackwall_pulse & lua_exec)
   it("supports all 9 Capri animation states and all game action contracts, and keeps ImGui strictly out of onUpdate", async () => {
     const hudLua = await readFile(path.join(MOD_ROOT, "modules/hud.lua"), "utf8");
+    const portraitLua = await readFile(path.join(MOD_ROOT, "modules/portrait.lua"), "utf8");
     const settingsLua = await readFile(path.join(MOD_ROOT, "modules/settings_ui.lua"), "utf8");
     const actionsLua = await readFile(path.join(MOD_ROOT, "modules/actions.lua"), "utf8");
     const initLua = await readFile(path.join(MOD_ROOT, "init.lua"), "utf8");
@@ -45,9 +47,12 @@ describe("CET Lua Mod Sandbox Safety & Protocol Contract", () => {
     expect(animationStates).toContain("blackwall_breach");
 
     for (const anim of ANIMATION_STATES) {
-      expect(settingsLua).toContain(`"${anim}"`);
+      expect(hudLua).toContain(`"${anim}"`);
     }
-    expect(hudLua).toContain("SWARM_EYE_OFFSETS");
+    expect(settingsLua).toContain("hud.states");
+    expect(portraitLua).toContain("ImGui.LoadTexture");
+    expect(portraitLua).toContain("ImGui.Image");
+    expect(portraitLua).not.toMatch(/\b(?:Game|WorldToScreen|GetCameraComponent)\b/);
 
     const gameActions: readonly string[] = GAME_ACTION_NAMES;
     expect(gameActions).toContain("blackwall_pulse");

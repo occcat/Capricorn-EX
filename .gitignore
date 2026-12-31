@@ -25,6 +25,7 @@ mod/db.sqlite3
 mod/*.log
 
 # Local session, memory & agent runtime state
+.codex-attachments/
 .capricorn-runtime/
 sessions/
 memories/

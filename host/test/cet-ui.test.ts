@@ -26,6 +26,34 @@ describe("CET overlay layout and controls", () => {
     return frame;
   }
 
+  it("stages the transparent front sprite and rejects mirrored or released texture draws", async () => {
+    await sim.init();
+    const png = await readFile(path.join(sim.sandboxRoot, "assets", "capri.png"));
+    expect([png.readUInt32BE(16), png.readUInt32BE(20), png[25]]).toEqual([1254, 1254, 6]);
+    expect((await sim.evalModChunk(`
+      local original = ImGui.Begin
+      ImGui.Begin = function(...)
+        ImGui.Begin = original
+        local visible = original(...)
+        local image = assert(ImGui.LoadTexture("assets/capri.png"))
+        assert(image.size.x == 1254 and image.size.y == 1254)
+        local size = ImVec2.new(57, 57)
+        local start, finish = ImVec2.new(0, 0), ImVec2.new(1, 1)
+        assert(not pcall(ImGui.Image, image, size, finish, start))
+        ImGui.SetCursorScreenPos(43, 55)
+        ImGui.Image(image, size, start, finish, ImVec4.new(1, 1, 1, 1))
+        image:Release()
+        assert(not pcall(ImGui.Image, image, size, start, finish))
+        return visible
+      end
+    `)).ok).toBe(true);
+    const frame = await sim.tick({ ui: {} });
+    expect(frame.logs).toEqual([]);
+    expect(frame.uiTrace).toContainEqual(expect.objectContaining({
+      kind: "image", label: "assets/capri.png", x: 43, y: 55, width: 57, height: 57
+    }));
+  });
+
   it("fits all nine preview buttons at narrow widths and uses a page selector with oversized fonts", async () => {
     await sim.init();
     await sim.setOverlay(true);
@@ -71,6 +99,29 @@ describe("CET overlay layout and controls", () => {
     expect(preview.uiTrace.find((item) => item.label === panel.label)).toEqual(panel);
     expect((await bridge.pollSettings()).hudAnchor).toBe("top_left");
     expect((await sim.tick({ delta: 4.1, ui })).uiTrace[0]?.x).toBe(36);
+  });
+
+  it("fits a 1.6× preview beside a tall Studio at 720p and restores its full scale", async () => {
+    await sim.init();
+    await sim.setNativeOption("HUD 缩放比例", 1.6);
+    await sim.setOverlay(true);
+    for (const studioWidth of [624, 960]) {
+      const ui = { displayWidth: 1280, displayHeight: 720, studioWidth, fontSize: 24, tab: "hud" };
+      const selected = await sim.tick({ ui: { ...ui, input: { preview_playful: true } } });
+      const studio = selected.uiTrace.find((item) => item.label.endsWith("###CapricornEXStudio"))!;
+      const preview = await sim.tick({ delta: 0.32, ui });
+      expect(preview.logs).toEqual([]);
+      const tiles = preview.uiTrace.filter((item) => item.kind === "image");
+      expect(tiles.length).toBeGreaterThan(3);
+      for (const tile of tiles) {
+        expect(tile.x).toBeGreaterThan(studio.x + studio.width);
+        expect(tile.x + tile.width).toBeLessThanOrEqual(ui.displayWidth);
+      }
+      if (studioWidth === 624) expect(preview.textsDrawn).toContain("动画预览");
+      const restored = await sim.tick({ delta: 4.1, ui });
+      expect(restored.uiTrace[0]).toEqual(selected.uiTrace[0]);
+      expect((await bridge.pollSettings()).hudScale).toBe(1.6);
+    }
   });
 
   it("supports cancelling, expiring and confirming the wipe from both entry points", async () => {
@@ -231,15 +282,21 @@ describe("CET overlay layout and controls", () => {
           expect(card.kind).toBe("window");
           expect(card.x).toBe(anchor.endsWith("right") ? displayWidth - 36 - card.width : 36);
           expect(card.y).toBe(anchor.startsWith("bottom") ? displayHeight - 36 - card.height : 36);
-          const avatar = frame.uiTrace[1]!;
-          expect(avatar.kind).toBe("rect");
-          expect(avatar.width).toBe(Math.floor(96 * scale));
+          const tiles = frame.uiTrace.filter((item) => item.kind === "image");
+          expect(tiles.length).toBeGreaterThan(3);
+          const rightEdge = Math.max(...tiles.map((tile) => tile.x + tile.width));
+          for (const tile of tiles) {
+            expect(tile.label).toBe("assets/capri.png");
+            expect(tile.x).toBeGreaterThanOrEqual(card.x);
+            expect(tile.y).toBeGreaterThanOrEqual(card.y);
+            expect(tile.y + tile.height).toBeLessThanOrEqual(card.y + card.height);
+          }
           const texts = frame.uiTrace.filter((item) => item.kind === "text");
           expect(texts).toHaveLength(4);
           expect(texts[2]?.label).toMatch(/新台词😀$/u);
           expect(texts[3]?.label).toMatch(/我的话$/);
           for (const [i, text] of texts.entries()) {
-            expect(text.x).toBeGreaterThan(avatar.x + avatar.width);
+            expect(text.x).toBeGreaterThan(rightEdge);
             expect(text.x + text.width).toBeLessThanOrEqual(card.x + card.width);
             expect(text.y + text.height).toBeLessThanOrEqual(card.y + card.height);
             if (i > 0) expect(text.y).toBeGreaterThanOrEqual(texts[i - 1]!.y + texts[i - 1]!.height);
@@ -247,6 +304,17 @@ describe("CET overlay layout and controls", () => {
         }
       }
     }
+  });
+
+  it("carries a Chinese clause with a stranded stop and removes idle chatter", async () => {
+    await sim.init();
+    await bridge.updateHud({ animation: "speaking", captionPrimary: "沿左侧巷子一直走到尽头，然后右转。" });
+    const speech = await sim.tick({ delta: 0.1, ui: { fontSize: 16 } });
+    expect(speech.textsDrawn).toContain("沿左侧巷子一直走到尽头，\n然后右转。");
+    await bridge.updateHud({ animation: "idle", captionPrimary: "", captionSecondary: "" });
+    const idle = await sim.tick({ delta: 0.1, ui: { fontSize: 16 } });
+    expect(idle.textsDrawn).toHaveLength(2);
+    expect(idle.uiTrace.some((item) => item.kind === "image")).toBe(true);
   });
 
   it("renders every state in both languages and respects effect and caption switches", async () => {
@@ -265,7 +333,7 @@ describe("CET overlay layout and controls", () => {
         } else {
           expect(frame.textsDrawn).toContain("Live text");
         }
-        expect(frame.uiTrace.filter((item) => item.kind === "rect").length).toBeGreaterThan(8);
+        expect(frame.uiTrace.some((item) => item.kind === "image")).toBe(true);
         titles.add(frame.textsDrawn[0]!);
       }
       expect(titles.size).toBe(ANIMATION_STATES.length);

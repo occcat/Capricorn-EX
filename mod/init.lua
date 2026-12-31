@@ -1,5 +1,5 @@
 -- Capricorn-EX (摩羯 / Project Capricorn) Cyber Engine Tweaks Mod
--- OpenAI GPT-Live Voice Companion + Procedural Holo-Avatar + Native Settings UI
+-- OpenAI GPT-Live Voice Companion + Front-facing 2D HUD + Native Settings UI
 
 local config = require("modules/config")
 local ipc = require("modules/ipc")
@@ -68,6 +68,7 @@ end)
 registerForEvent("onShutdown", function()
     config.values.pttPressed = false
     config.syncToIpc()
+    hud.release()
 end)
 
 registerForEvent("onDraw", function()
