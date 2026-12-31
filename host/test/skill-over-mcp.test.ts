@@ -523,6 +523,13 @@ describe("CyberpunkGameMcpServer — Native Skill Over MCP & Profile A/B Isolati
     expect(capriBypassHint).toContain("capri.collapse");
     expect(capriBypass.text).toContain("[自愈指引 recoveryHint]");
 
+    const group = parseToolCallResult(await optimizedServer.handleRequest({
+      jsonrpc: "2.0", id: 43, method: "tools/call",
+      params: { name: "cp2077_lua_codemode", arguments: { code: 'return capri.blackwallGroup("清道夫", nil, 20)' } }
+    }));
+    expect(group.isError).toBe(true);
+    expect(group.structuredContent.details).toMatchObject({ blockedBySettings: true, setting: "allowBlackwall" });
+
     // Bypass attempt 1b: colon-call syntax capri:blackwall(20)
     const colonCapriBypass = parseToolCallResult(
       await optimizedServer.handleRequest({

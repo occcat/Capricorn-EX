@@ -12,7 +12,8 @@ import {
 } from "../codex/cyberpunk-codex.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
 import type { z } from "zod";
-import { ANIMATION_STATES, type AnimationState, type LuaExecutionSchema } from "../schema/contracts.js";
+import { ANIMATION_STATES, type AnimationState, type LuaExecutionSchema, type TacticalCall } from "../schema/contracts.js";
+import { tacticalSubject } from "./tactical-receipt.js";
 import { inspectAndInstrumentLuaCode } from "./lua-firewall.js";
 
 export const FORBIDDEN_HOST_SYSTEM_TOOLS = new Set([
@@ -59,10 +60,10 @@ export interface GameToolDescriptor {
 }
 
 const LUA_CODEMODE_DESCRIPTION = [
-  "Execute a sandboxed Lua 5.1 / LuaJIT tactical script inside Cyber Engine Tweaks for composite, spatial, or multi-step Cyberpunk 2077 actions, returning structured results via `return { ... }`.",
+  "Execute a sandboxed Lua 5.1 / LuaJIT tactical script inside Cyber Engine Tweaks for composite, spatial, or multi-step Cyberpunk 2077 actions, returning structured results for queries.",
   "Core `capri.*` helpers:",
-  "- Spatial & perception: `capri.player()`, `capri.pos()`, `capri.distance(a, b?)`, `capri.lookAt()` (the aimed entity itself, pass it directly to `capri.teleportBehind`; if nil, skip the move without substituting another target), `capri.npcs(r?)`, `capri.enemies(r?)`, `capri.civilians(r?)`, `capri.devices(r?)`",
-  "- Blackwall & quickhacks: `capri.blackwall(rOrTarget?)` (hostiles only, protects civilians), `capri.disableDevices(r?, kind?)` (e.g. 'camera'/'turret'), `capri.collapse(target)`, `capri.blind(target)`, `capri.jamWeapon(target)`, `capri.cyberMalfunction(target)`, `capri.electrocute(target)`, `capri.burn(target)`, `capri.applyEffect(target, effectId)`, `capri.setEnemyHpPercent(target, pct)`",
+  "- Spatial & perception: `capri.player()`, `capri.pos()`, `capri.distance(a, b?)`, `capri.lookAt()` (the aimed entity itself, pass it directly to `capri.teleportBehind`; if nil, skip the move without substituting another target), `capri.npcs(r?)`, `capri.enemies(r?)`, `capri.hostileGroup(faction, count, r?, role?)` (exact live hostile group or empty; 乱刀会/荒坂/虎爪帮/漩涡帮/六街帮/瓦伦蒂诺帮/清道夫, default 20m; optional role 忍者/狙击手/头目), `capri.hostileLeader(faction, r?)` (unique living hostile boss of the named faction or nil), `capri.civilians(r?)`, `capri.devices(r?)`",
+  "- Blackwall & quickhacks: `capri.blackwall(rOrTarget?)` (hostiles only, protects civilians), `capri.blackwallGroup(faction, count, radius?, role?)` (same selection as hostileGroup, nil count only for all in a given radius), `capri.disableDevices(r?, kind?)` (e.g. 'camera'/'turret'), `capri.collapse(target)`, `capri.blind(target)`, `capri.jamWeapon(target)`, `capri.cyberMalfunction(target)`, `capri.electrocute(target)`, `capri.burn(target)`, `capri.applyEffect(target, effectId)`, `capri.setEnemyHpPercent(target, pct)`",
   "- Mobility & time: `capri.setTimeDilation(ratio, reason?)`, `capri.clearTimeDilation(reason?)`, `capri.teleportBehind(target, dist?)`, `capri.teleport(x, y, z, yawDeg?)`",
   "- State & queries: `capri.heal(pct?, restoreStamina?)`, `capri.giveItem(itemId, qty?)`, `capri.addEddies(amount)`, `capri.spawnVehicle(vehicleId?)`, `capri.setWanted(stars)`, `capri.setTime(h, m?)`, `capri.setWeather(id)`, `capri.getTweak(key)`, `capri.getFact(key)`, `capri.setFact(key, val)` (only allowlisted facts), `capri.log(...)`",
   "Blackwall firewall rules: strictly forbids `io`, `os`, `debug`, `package`, `ffi`, `jit`, `require`, `dofile`, `loadfile`, `loadstring`, `ImGui`, `sqlite3`, `db`, `_G`, static TweakDB mutations (`SetFlat`, `CreateRecord`, `UpdateRecord`), and non-allowlisted quest fact writes."
@@ -108,7 +109,10 @@ function formatLogsPreview(logs: readonly string[], maxChars: number): string {
   return joined.length > maxChars ? `${joined.slice(0, maxChars - 3)}...` : joined;
 }
 
-export type TurnLimits = Required<Pick<z.infer<typeof LuaExecutionSchema>, "nonlethal" | "separateTransfer">>;
+export type TurnLimits = Required<Pick<z.infer<typeof LuaExecutionSchema>, "nonlethal" | "separateTransfer">> & {
+  requiredTactics?: readonly TacticalCall["kind"][];
+  singleWeapon?: { id: string; used: boolean };
+};
 
 export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => TurnLimits | undefined): GameToolDescriptor[] {
   const specs: Array<{
@@ -212,6 +216,14 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
             worldFact: `没能在夜之城军火子网里定位到名为「${itemQuery}」的装备型号。`,
             details: {}
           };
+        }
+        const weapon = limits?.()?.singleWeapon;
+        if (weapon && (!("category" in resolved) || resolved.category === "weapon")) {
+          if (weapon.id !== resolved.id || quantity !== 1 || weapon.used) {
+            return { ok: false, worldFact: "本轮只允许发放指定武器一把，未追加装备。", details: { blocked: true } };
+          }
+          // Reserve before dispatch. A lost acknowledgement is not permission to repeat a write.
+          weapon.used = true;
         }
         const res = await bridge.dispatchAction(
           "give_item",
@@ -541,11 +553,13 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
       description: LUA_CODEMODE_DESCRIPTION,
       schema: Type.Object({
         code: Type.String({
-          description: "Lua 5.1 / LuaJIT tactical script calling capri.* and Game.* APIs. Use `return { ... }` to return structured results."
+          description: limits
+            ? "Compact Lua 5.1. Use capri.* only and return true for a completed final action, otherwise return a summary table."
+            : "Lua 5.1 / LuaJIT tactical script calling capri.* and Game.* APIs. Use `return { ... }` to return structured results."
         }),
         intentSummary: Type.Optional(
           Type.String({
-            description: "Concise summary of the in-game tactical intent being executed"
+            description: limits ? "Optional. Omit for routine actions." : "Concise summary of the in-game tactical intent being executed"
           })
         )
       }),
@@ -570,7 +584,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
             (activeLimits?.separateTransfer && /addEddies|Items\.money/i.test(code))) {
           return { ok: false, worldFact: "这段操作超出本轮许可，请保留非致命限制并跳过独立转账。", details: { blocked: true } };
         }
-        if (!bridge.settings.allowBlackwall && /\bcapri\s*[.:]\s*blackwall\b|HauntedBlackwallForceKill/i.test(code)) {
+        if (!bridge.settings.allowBlackwall && /\bcapri\s*[.:]\s*blackwall(?:Group)?\b|HauntedBlackwallForceKill/i.test(code)) {
           return {
             ok: false,
             worldFact: "宿主已在摩羯设置面板中锁闭黑墙网关协议，禁止释放黑墙侵蚀效果。",
@@ -595,8 +609,10 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
           "lua_exec",
           {
             code: fw.instrumentedCode,
+            ...(activeLimits && !/\bGame\b/.test(code) ? { recordTactics: true } : {}),
             ...(activeLimits?.nonlethal ? { nonlethal: true } : {}),
             ...(activeLimits?.separateTransfer ? { separateTransfer: true } : {}),
+            ...(activeLimits?.singleWeapon ? { dedicatedItems: true } : {}),
             ...(intentSummary !== undefined ? { intentSummary } : {})
           },
           intentSummary
@@ -685,9 +701,31 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
       parameters: spec.schema,
       execute: async (_toolCallId, params) => {
         const outcome = await spec.handler((params ?? {}) as Record<string, unknown>);
+        const turn = limits?.();
+        const scripted = spec.name === "cp2077_lua_codemode" && outcome.ok && turn;
+        const terminal = outcome.details.returnValue === true;
+        const subject = scripted && (terminal || !scripted.separateTransfer)
+          ? tacticalSubject(outcome.details.tactics, scripted.requiredTactics) : undefined;
+        // For payouts, a table written by the script cannot attest to a write.
+        if (scripted && (outcome.details.tacticSkipped === true ||
+            (scripted.separateTransfer && !subject && outcome.details.tacticReadOnly !== true))) {
+          return {
+            terminate: true, details: { ok: false, tacticSkipped: outcome.details.tacticSkipped === true },
+            content: [{ type: "text", text: "部分操作未确认，请先检查当前状态，勿重复提交。" }]
+          };
+        }
+        const result = subject && turn?.separateTransfer
+          ? "本次实际请求：" + subject + "。"
+          : [outcome.worldFact, outcome.details.recoveryHint].filter(Boolean).join(" ");
+        const review = turn?.separateTransfer && outcome.ok &&
+          (subject || spec.name === "cp2077_give_item" || spec.name === "cp2077_spawn_vehicle" || spec.name === "cp2077_teleport");
         return {
-          content: [{ type: "text", text: [outcome.worldFact, outcome.details.recoveryHint].filter(Boolean).join(" ") }],
-          details: { ...outcome.details, ok: outcome.ok }
+          // A separate transfer still requires the planner's final response.
+          ...(terminal && subject && !turn?.separateTransfer ? { terminate: true } : {}),
+          content: [{ type: "text", text: review
+            ? result + " 核对本轮全部回执与委托各步骤和数量。全部已提交只答“已核对”，缺项只答“不完整”。不要重试。"
+            : result }],
+          details: { ...outcome.details, ok: outcome.ok, tacticalSubject: subject }
         };
       }
     });

@@ -57,7 +57,7 @@ async function replay(scene: BenchmarkScenario) {
       hudAfter: { ...host.bridge.currentHud, textsDrawn: hud.textsDrawn }, mcpTrace: []
     });
     const failures = result.checks.filter(check => !check.passed);
-    if (live && (fallbacks.length || !validVoiceRoute(routing, decisions, host.piAgent.metrics.toolCalls))) {
+    if (live && (fallbacks.length || !validVoiceRoute(routing, decisions, host.piAgent.metrics.toolCalls, scene.id))) {
       failures.push({ name: "在线请求失败或降级", passed: false, detail: JSON.stringify({ decisions, fallbacks }) });
     }
     if (live && assistantReply.includes("还没有收到明确的行动结果")) {

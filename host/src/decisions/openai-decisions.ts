@@ -115,7 +115,7 @@ export class OpenAiDecisionRouter {
   private readonly apiKey: string | undefined;
   private readonly baseUrl: string;
   private readonly model: string;
-  private readonly timeoutMs: number;
+  private readonly timeoutMs?: number;
   private readonly fetchFn: (url: string, init?: RequestInit) => Promise<Response>;
   private readonly allowSwarmEyes: () => boolean;
   private readonly allowBlackwall: () => boolean;
@@ -125,7 +125,7 @@ export class OpenAiDecisionRouter {
     this.apiKey = options.apiKey;
     this.baseUrl = (options.baseUrl ?? "https://api.openai.com").replace(/\/$/, "");
     this.model = options.model ?? "gpt-6-luna";
-    this.timeoutMs = options.timeoutMs ?? 2500;
+    this.timeoutMs = options.timeoutMs;
     this.fetchFn = options.fetchFn ?? ((url, init) => globalThis.fetch(url, init));
     this.allowSwarmEyes = options.allowSwarmEyes ?? (() => true);
     this.allowBlackwall = options.allowBlackwall ?? (() => true);
@@ -219,7 +219,8 @@ export class OpenAiDecisionRouter {
           "Content-Type": "application/json"
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs)
+        // Cold routes can include TLS setup. Preserve explicit deadlines and never retry an action.
+        signal: AbortSignal.timeout(this.timeoutMs ?? 4000)
       });
       if (currentRevision !== this.revision) return fallback;
       if (!response.ok) return unavailable("http");
@@ -287,7 +288,7 @@ export class OpenAiDecisionRouter {
             }
           ]
         }),
-        signal: AbortSignal.timeout(this.timeoutMs)
+        signal: AbortSignal.timeout(this.timeoutMs ?? 2500)
       });
       if (!response.ok) return unavailable("http");
       const parsed = DecisionsApiResponseSchema.safeParse(await response.json());

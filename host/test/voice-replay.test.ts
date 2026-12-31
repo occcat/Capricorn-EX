@@ -32,6 +32,7 @@ it("distinguishes protected targets, conditional orders, cancellations and hypot
   expect(actionIntent(utterance("S18"))).toMatchObject({ kind: "steps", declinedLoop: true });
   expect(actionIntent(utterance("S23")).kind).toBe("persona");
   expect(resolveCodexIdOrDirect("和歌子的武士刀尽忠丸", "weapon")?.id).toBe("Items.Preset_Katana_Wakako");
+  expect(resolveCodexIdOrDirect("和歌子的武士刀", "weapon")?.id).toBe("Items.Preset_Katana_Wakako");
   expect(resolveCodexIdOrDirect("武士刀", "weapon")?.id).toBe("Items.Preset_Katana_Saburo");
 });
 
@@ -206,7 +207,16 @@ it("uses the Magpie OpenAI route without a Live socket and requires a current, s
       listeners.add(listener);
       return () => listeners.delete(listener);
     });
-    vi.spyOn(AgentSession.prototype, "getLastAssistantText").mockReturnValue("已收到装备。");
+    const finish = (text: string) => {
+      for (const listener of listeners) listener({
+        type: "message_end", message: {
+          role: "assistant", api: "openai-responses", provider: "openai", model: "gpt-6.2-sol",
+          timestamp: Date.now(), content: [{ type: "text", text }], stopReason: "stop",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
+        }
+      });
+    };
     const command = "请帮我配齐装备，再给我加300欧金";
     const emit = (ok: boolean) => {
       for (const listener of listeners) listener({
@@ -230,16 +240,40 @@ it("uses the Magpie OpenAI route without a Live socket and requires a current, s
     expect((await host.piAgent.executePlayerIntent(command)).ok).toBe(false);
     prompt.mockImplementationOnce(async () => emit(false));
     expect((await host.piAgent.executePlayerIntent(command)).ok).toBe(false);
-    prompt.mockImplementation(async () => emit(true));
+    prompt.mockImplementationOnce(async () => {
+      emit(false);
+      for (const listener of listeners) listener({
+        type: "tool_execution_start", toolName: "cp2077_give_item", toolCallId: "other", args: { item: "觉" }
+      });
+      emit(true);
+      finish("已核对。");
+    });
+    expect((await host.piAgent.executePlayerIntent(command)).ok).toBe(false);
+    for (const reply of ["不完整", "还没有凑齐装备。", "已核对，尚缺一件。"]) {
+      prompt.mockImplementationOnce(async () => {
+        emit(true);
+        finish(reply);
+      });
+      expect((await host.piAgent.executePlayerIntent(command)).ok).toBe(false);
+    }
+    prompt.mockImplementation(async () => {
+      emit(true);
+      finish("已核对。");
+    });
     expect((await host.piAgent.executePlayerIntent(command, () => false)).ok).toBe(false);
     expect((await sim.getWorld()).eddies).toBe(1000);
     expect(await host.handleUserUtterance(command, "order")).toMatch(/装备.*300/);
     expect(prompt.mock.calls.every(call => call[0] === "请帮我配齐装备")).toBe(true);
     expect(listeners.size).toBe(0);
     expect((await sim.getWorld()).eddies).toBe(1300);
+    // Interrupted after the tool result. The previous turn answered, this one did not.
+    prompt.mockImplementationOnce(async () => emit(true));
+    expect((await host.piAgent.executePlayerIntent(command)).ok).toBe(false);
+    expect((await sim.getWorld()).eddies).toBe(1300);
+    prompt.mockClear();
     request.mockResolvedValue(new Response(null, { status: 503 }));
     await host.handleUserUtterance(command, "outage");
-    expect(prompt).toHaveBeenCalledTimes(4);
+    expect(prompt).not.toHaveBeenCalled();
     expect((await sim.getWorld()).eddies).toBe(1300);
 
     const vehicle = createCyberpunkGameTools(host.bridge).find(tool => tool.name === "cp2077_spawn_vehicle")!;
@@ -258,8 +292,8 @@ it("uses the Magpie OpenAI route without a Live socket and requires a current, s
         type: "tool_execution_end", toolName: vehicle.name, toolCallId: "car", isError: false,
         result: { details: { ...called.details, ok: called.ok } }
       });
+      finish("保时捷已经到场。");
     });
-    vi.spyOn(AgentSession.prototype, "getLastAssistantText").mockReturnValueOnce("保时捷已经到场。");
     const outcome = await host.piAgent.executePlayerIntent("帮我召唤一台保时捷，叫到老地方来");
     expect(outcome.worldFact).not.toContain("已经到场");
     expect(outcome.worldFact).toBe(outcome.fallback);
@@ -287,6 +321,7 @@ it("uses the Magpie OpenAI route without a Live socket and requires a current, s
           result: { details: { ...result.details, ok: result.ok } }
         });
       }
+      finish("已撤离。");
     });
     const rescue = await host.piAgent.executePlayerIntent(utterance("S04"));
     expect(rescue.worldFact).toMatch(/已确认生命值恢复至 100%.*通缉清零.*0 星.*位置.*尚未确认/);

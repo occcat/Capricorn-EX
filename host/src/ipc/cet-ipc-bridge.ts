@@ -22,12 +22,14 @@ export interface CetIpcBridgeOptions {
   ipcDir: string;
   commandTimeoutMs?: number;
   offlineSimulate?: boolean;
+  onGameCommand?: (action: GameActionName, stage: "telemetry-retry" | "invalid-world" | "queued" | "ack-ok" | "ack-failed" | "unconfirmed") => void;
 }
 
 export class CetIpcBridge {
   readonly ipcDir: string;
   private readonly commandTimeoutMs: number;
   private readonly offlineSimulate: boolean;
+  private readonly onGameCommand: CetIpcBridgeOptions["onGameCommand"];
   private readonly hostSession = randomUUID();
   private nextSeq = Date.now();
   private lastAckSeq = 0;
@@ -45,6 +47,7 @@ export class CetIpcBridge {
 
   constructor(options: CetIpcBridgeOptions) {
     this.ipcDir = options.ipcDir;
+    this.onGameCommand = options.onGameCommand;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 3500;
     this.offlineSimulate = options.offlineSimulate ?? false;
   }
@@ -166,10 +169,21 @@ export class CetIpcBridge {
       };
     }
 
-    const telemetry = PlayerTelemetrySchema.safeParse(await readJsonSafe(path.join(this.ipcDir, "telemetry.json")));
+    // CET rewrites telemetry in place. A read may land between truncation
+    // and the first complete JSON. Retry only the read, before queuing a write.
+    const world = this.latestTelemetry.modSession;
+    const file = path.join(this.ipcDir, "telemetry.json");
+    const raw = await readJsonSafe(file);
+    if (raw === undefined) {
+      this.onGameCommand?.(action, "telemetry-retry");
+      await sleep(20);
+    }
+    const telemetry = PlayerTelemetrySchema.safeParse(raw === undefined ? await readJsonSafe(file) : raw);
     if (!telemetry.success || !telemetry.data.modSession || !telemetry.data.inGame || telemetry.data.inMenu ||
+        this.closed || !this.latestSettings.enabled || (world && telemetry.data.modSession !== world) ||
         Math.abs(Date.now() - telemetry.data.timestampMs) > 5000 ||
         (this.latestTelemetry.modSession && telemetry.data.modSession !== this.latestTelemetry.modSession)) {
+      this.onGameCommand?.(action, "invalid-world");
       await this.flushHostEnvelope();
       return { seq, action, status: "failed", ok: false, worldFact: "未连接当前存档，请检查游戏及插件版本。", data: {} };
     }
@@ -180,6 +194,7 @@ export class CetIpcBridge {
     const command = { seq, action, args, hostSession: this.hostSession, commandId: randomUUID(),
       modSession: telemetry.data.modSession, expiresAtMs: deadline };
     this.pendingCommands.push(command);
+    this.onGameCommand?.(action, "queued");
     try {
       await this.flushHostEnvelope();
     } catch (error) {
@@ -195,6 +210,7 @@ export class CetIpcBridge {
         const matched = parsedAck.data.results.find((res) => res.seq === seq && res.action === action &&
           res.hostSession === command.hostSession && res.modSession === command.modSession && res.commandId === command.commandId);
         if (matched) {
+          this.onGameCommand?.(action, matched.ok ? "ack-ok" : "ack-failed");
           this.lastAckSeq = Math.max(this.lastAckSeq, parsedAck.data.ackSeq);
           this.pendingCommands = this.pendingCommands.filter((item) => item.seq !== seq);
           await this.flushHostEnvelope();
@@ -205,6 +221,7 @@ export class CetIpcBridge {
     }
 
     this.pendingCommands = this.pendingCommands.filter((item) => item.seq !== seq);
+    this.onGameCommand?.(action, "unconfirmed");
     await this.flushHostEnvelope();
     return {
       seq, action, status: "unknown", ok: false,

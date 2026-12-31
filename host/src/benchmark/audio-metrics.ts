@@ -87,6 +87,17 @@ export function characterErrors(reference: string, transcript: string) {
   return { edits: costs.at(-1)!, characters: target.length };
 }
 
+// Each sample includes the delay of the local timer and the periodic file
+// read. Never use this admission check to discard an in-flight evaluation.
+export function audioPacing(delays: number[], previous?: { stable: boolean }) {
+  const stats = distribution(delays);
+  // One good window can be a short lull in a sustained scheduling stall.
+  // Both windows run locally, before any paid connection is opened.
+  const stable = stats.count === 200 && stats.p95 !== null && stats.p95 <= 12 &&
+    stats.max !== null && stats.max <= 110;
+  return { ...stats, stable, ready: stable && previous?.stable === true };
+}
+
 export function distribution(values: number[]) {
   const sorted = [...values].sort((a, b) => a - b);
   const rank = (quantile: number) => sorted[Math.ceil(quantile * sorted.length) - 1] ?? null;

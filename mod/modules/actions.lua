@@ -347,6 +347,8 @@ function M.execute(action, args, command)
         local opts = {
             nonlethal = args.nonlethal == true,
             separateTransfer = args.separateTransfer == true,
+            dedicatedItems = args.dedicatedItems == true,
+            recordTactics = args.recordTactics == true,
             maxSteps = tonumber(args.maxSteps) or 50000
         }
         if type(args.allowlistedQuestFacts) == "table" then

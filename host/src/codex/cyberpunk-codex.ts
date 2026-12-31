@@ -16,7 +16,7 @@ export const CYBERPUNK_CODEX: readonly CodexEntry[] = [
     category: "weapon",
     nameZh: "觉",
     nameEn: "Satori",
-    aliases: ["觉", "satori", "荒坂三郎武士刀", "暴击武士刀", "武士刀"],
+    aliases: ["觉", "satori", "荒坂三郎武士刀", "荒坂三郎的武士刀", "暴击武士刀", "武士刀"],
     description: "荒坂三郎随身佩带的不朽武士刀，具备极高的暴击伤害加成。"
   },
   {
@@ -24,7 +24,7 @@ export const CYBERPUNK_CODEX: readonly CodexEntry[] = [
     category: "weapon",
     nameZh: "尽忠丸",
     nameEn: "Byakko",
-    aliases: ["尽忠丸", "白虎", "byakko", "和歌子武士刀", "攻速武士刀"],
+    aliases: ["尽忠丸", "白虎", "byakko", "和歌子武士刀", "和歌子的武士刀", "攻速武士刀"],
     description: "冈田和歌子赠予的不朽武士刀，击杀后可连续跃进高速连斩。"
   },
   {

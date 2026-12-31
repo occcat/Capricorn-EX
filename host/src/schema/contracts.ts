@@ -146,11 +146,28 @@ export const TacticalPresetSchema = z.object({
   previewId: z.string().uuid().optional()
 }).strict();
 
+// Issued by CET outside the sandbox's returnValue. Only these helper results
+// can be summarized without a further planning turn.
+export const TacticalReceiptSchema = z.array(z.union([
+  z.object({ kind: z.enum(["blind", "jamWeapon", "cyberMalfunction", "collapse", "electrocute", "burn", "clearTimeDilation"]) }).strict(),
+  z.object({ kind: z.enum(["blackwall", "camera", "turret", "devices"]), count: z.number().int().positive().max(500) }).strict(),
+  z.object({ kind: z.enum(["heal", "setEnemyHpPercent"]), value: z.number().min(1).max(100) }).strict(),
+  z.object({ kind: z.literal("setTimeDilation"), value: z.number().min(0.01).max(5) }).strict(),
+  z.object({ kind: z.literal("setWanted"), value: z.number().int().min(0).max(5) }).strict(),
+  z.object({ kind: z.literal("setWeather"), id: z.string().max(64) }).strict(),
+  z.object({ kind: z.literal("teleportBehind"), value: z.number().positive().max(100) }).strict(),
+  z.object({ kind: z.literal("teleport"), x: z.number().finite(), y: z.number().finite(), z: z.number().finite() }).strict()
+])).min(1).max(64);
+
+export type TacticalCall = z.infer<typeof TacticalReceiptSchema>[number];
+
 export const LuaExecutionSchema = z.object({
   code: z.string().min(1),
   intentSummary: z.string().optional(),
   nonlethal: z.boolean().optional(),
   separateTransfer: z.boolean().optional(),
+  dedicatedItems: z.boolean().optional(),
+  recordTactics: z.boolean().optional(),
   maxSteps: z.number().int().positive().optional(),
   allowlistedQuestFacts: z.record(z.string(), z.boolean()).optional()
 }).strict();

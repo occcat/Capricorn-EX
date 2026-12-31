@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -174,6 +175,38 @@ describe("Host and Studio feedback over real CET files", () => {
     expect(await h.bridge.dispatchAction("add_eddies", { amount: 50 }, "")).toMatchObject({ ok: false, status: "unknown" });
   });
 
+  it("rereads torn telemetry once before submission without replay or crossing a world boundary", async () => {
+    const h = await setup();
+    const file = path.join(h.sim.ipcDir, "telemetry.json");
+    const phases: string[] = [];
+    const original = (await h.bridge.pollInputs()).telemetry;
+    const bridge = new CetIpcBridge({
+      ipcDir: h.sim.ipcDir,
+      onGameCommand: (_, stage) => {
+        phases.push(stage);
+        // Finish a write precisely between the first read and the retry.
+        if (stage === "telemetry-retry") {
+          writeFileSync(file, JSON.stringify({ ...original, modSession: phases.length === 1 ? original.modSession : "another" }));
+        }
+      }
+    });
+    cleanup.push(() => bridge.close());
+    await bridge.pollInputs();
+    await writeFile(file, "{");
+    const pending = bridge.dispatchAction("set_wanted_level", { stars: 0 }, "");
+    await vi.waitFor(async () => expect((await h.snapshot()).commands).toHaveLength(1));
+    await h.poll();
+    await expect(pending).resolves.toMatchObject({ ok: true, status: "verified" });
+    expect(phases).toEqual(["telemetry-retry", "queued", "ack-ok"]);
+    await writeFile(file, "");
+    expect((await bridge.dispatchAction("add_eddies", { amount: 80 }, "")).ok).toBe(false);
+    expect(phases.slice(3)).toEqual(["telemetry-retry", "invalid-world"]);
+    await writeFile(file, JSON.stringify({ ...original, inMenu: true }));
+    expect((await bridge.dispatchAction("set_wanted_level", { stars: 0 }, "")).ok).toBe(false);
+    expect(phases.slice(5)).toEqual(["invalid-world"]);
+    expect((await h.snapshot()).commands).toEqual([]);
+  });
+
   it("allows read-only legacy telemetry and requires a current world for writes", async () => {
     const h = await setup();
     await writeFile(path.join(h.sim.ipcDir, "telemetry.json"), JSON.stringify({ inGame: true, timestampMs: Date.now(), health: 33 }));
@@ -187,6 +220,7 @@ describe("Host and Studio feedback over real CET files", () => {
     const events: string[] = [];
     const thoughts: string[] = [];
     const commentary: string[] = [];
+    const receipts: string[] = [];
     const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     cleanup.push(() => new Promise<void>((resolve) => wss.close(() => resolve())));
     await new Promise<void>((resolve) => wss.once("listening", resolve));
@@ -196,6 +230,7 @@ describe("Host and Studio feedback over real CET files", () => {
       socket.on("message", (frame) => {
         const event = JSON.parse(frame.toString()) as { type: string };
         events.push(event.type);
+        if (event.type === "session.instructions.append") receipts.push(frame.toString());
         if (event.type === "session.commentary.append") commentary.push(frame.toString());
         if (event.type === "session.thinking.append") thoughts.push(frame.toString());
         if (event.type === "session.start") {
@@ -220,7 +255,7 @@ describe("Host and Studio feedback over real CET files", () => {
       if (!socket) throw new Error("No active session");
       socket.send(JSON.stringify({ type: `session.${type}.delta`, delta: text }));
     };
-    return { orchestrator, sessions, events, thoughts, commentary, delta, wss };
+    return { orchestrator, sessions, events, thoughts, commentary, receipts, delta, wss };
   }
 
   it("routes spoken local commands through the Live socket and waits for a separate confirmation", async () => {
@@ -233,8 +268,8 @@ describe("Host and Studio feedback over real CET files", () => {
     const delegate = async (id: string, text: string) => {
       live.delta("input_transcript", text);
       [...live.wss.clients][0]!.send(JSON.stringify({ type: "session.delegation.created", delegation: { id } }));
-      await vi.waitFor(() => expect(live.commentary.at(-1)).toContain('"delegation_id":"' + id + '"'), { timeout: 4000 });
-      return live.commentary.at(-1);
+      await vi.waitFor(() => expect(live.receipts.at(-1)).toContain('"delegation_id":"' + id + '"'), { timeout: 4000 });
+      return live.receipts.at(-1);
     };
     expect(await delegate("travel", "摩羯，开启随行导览。")).toContain("导览已开启");
     expect(await delegate("scout", "摩羯，潜入侦察！")).toContain("确认预案");
@@ -242,6 +277,8 @@ describe("Host and Studio feedback over real CET files", () => {
     expect(await delegate("commit", "摩羯，确认预案。")).toContain("已请求关闭摄像头");
     expect((await h.sim.getWorld()).devices.map(d => d.active)).toEqual([false, true]);
     expect(await delegate("again", "确认预案")).toContain("没有有效");
+    expect(live.receipts).toHaveLength(4);
+    expect(live.commentary).toEqual([]);
   });
 
   it("delivers a complete microphone turn once through the CET press and release controls", async () => {
@@ -275,9 +312,46 @@ describe("Host and Studio feedback over real CET files", () => {
     expect(host.pushMicrophoneAudio(silence)).toBe(false);
     live.delta("input_transcript", "七三幺欧金");
     delegate("second");
-    await vi.waitFor(() => expect(live.commentary.at(-1)).toContain("731"), { timeout: 4000 });
+    await vi.waitFor(() => expect(live.receipts.at(-1)).toContain("七百三十一"), { timeout: 4000 });
+    expect(live.receipts.at(-1)).not.toContain("731");
     expect(dispatch).toHaveBeenCalledOnce();
     expect((await h.sim.getWorld()).eddies).toBe(before + 731);
+  }, 10000);
+
+  it("discards an expired press, even if CET refreshes it before the player releases the button", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    const host = live.orchestrator;
+    const handle = vi.spyOn(host, "handleUserUtterance").mockResolvedValue("");
+    const press = async (pttPressed: boolean, age = 0) => {
+      const settings = { ...host.bridge.settings, pttPressed, pickupMode: "ptt", updatedAtMs: Date.now() - age };
+      await writeFile(path.join(h.sim.ipcDir, "mod-settings.json"), JSON.stringify(settings));
+      await vi.waitFor(() => expect(host.bridge.settings.updatedAtMs).toBe(settings.updatedAtMs));
+      await host.tick();
+    };
+    const delegate = async (id: string, text: string) => {
+      live.delta("input_transcript", text);
+      [...live.wss.clients][0]!.send(JSON.stringify({ type: "session.delegation.created", delegation: { id } }));
+      await vi.waitFor(() => expect(live.thoughts.at(-1)).toContain(id));
+    };
+    await host.start();
+    await press(true);
+    expect(host.pushMicrophoneAudio("AA==")).toBe(true);
+    await delegate("early", "帮我加");
+    await press(true, 3000);
+    expect(host.pushMicrophoneAudio("AA==")).toBe(false);
+    await delegate("after-expiry", "五千欧金");
+    await press(true);
+    expect(host.pushMicrophoneAudio("AA==")).toBe(false);
+    await press(false);
+    await delegate("after-release", "算了");
+    expect(handle).not.toHaveBeenCalled();
+    await press(true);
+    expect(host.pushMicrophoneAudio("AA==")).toBe(true);
+    await delegate("fresh", "查一下余额");
+    await press(false);
+    await vi.waitFor(() => expect(handle).toHaveBeenCalledWith("查一下余额", "fresh"), { timeout: 3000 });
+    expect(handle).toHaveBeenCalledOnce();
   }, 10000);
 
   it("restores special HUD effects for the receipt after a long action outlives its initial animation", async () => {

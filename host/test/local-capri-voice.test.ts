@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CAPRI_SPEAKER_EMBEDDINGS } from "../src/live/capri-embeddings.js";
 import {
   LocalVoiceCloner,
@@ -180,10 +180,11 @@ describe("Local Capri Voice Cloning (OpenVoice V2 ONNX) & 9-State Relic/Blackwal
         cloner.pushStreamingPcmBase64(slice.toString("base64"), "custom", "coral", 0.5);
         await new Promise((r) => setTimeout(r, 5));
       }
-      await new Promise((r) => setTimeout(r, 140));
-
-      const totalOut = emittedChunks.reduce((acc, c) => acc + c.length, 0);
-      expect(totalOut).toBe(fullInput.length);
+      // The flush timer schedules work behind pending asynchronous conversions.
+      // A timer firing alone does not mean the trailing samples were delivered.
+      await vi.waitFor(() => {
+        expect(emittedChunks.reduce((sum, chunk) => sum + chunk.length, 0)).toBe(fullInput.length);
+      }, { timeout: 5000 });
       expect(calls.convert).toBeGreaterThanOrEqual(3);
       expect(calls.lastDestFirstVal).toBeCloseTo(enrolled.embedding[0] ?? 0, 5);
 
@@ -202,6 +203,7 @@ describe("Local Capri Voice Cloning (OpenVoice V2 ONNX) & 9-State Relic/Blackwal
       bargeCloner.resetStream();
       await new Promise((r) => setTimeout(r, 100));
       expect(leaked).toBe(0);
+      expect(emittedChunks.reduce((sum, chunk) => sum + chunk.length, 0)).toBe(fullInput.length);
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
     }
