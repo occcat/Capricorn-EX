@@ -31,6 +31,9 @@ description: Cyberpunk 2077 CET Lua Code Mode (cp2077_lua_codemode) 复合战术
 | | `capri.lookAt() -> table \| nil` | 直接返回准星锁定的游戏实体，可直接传给 `capri.teleportBehind`。没有锁定时返回 `nil`，此时跳过位移，不能擅自改用附近其他目标。 |
 | **战场扫描** | `capri.npcs(maxDist?) -> table[]` | 返回 `maxDist` 米内（默认 50m）存活未倒地的 NPC 列表。 |
 | | `capri.enemies(maxDist?) -> table[]` | **仅返回 `maxDist` 米内存活且 `isHostile == true` 的敌对目标（自动排除平民，战斗首选）**。 |
+| | `capri.hostileGroup(faction, count, maxDist?, role?) -> table[]` | 按中文帮派和明确人数筛选范围内的存活敌人。第四项可指定「忍者」「狙击手」「头目」。忍者、狙击手由角色原型识别，头目也接受明确头衔。其他岗位值拒绝匹配。「打手」「劫匪」等泛称应省略岗位。支持乱刀会、荒坂、虎爪帮、漩涡帮、六街帮、瓦伦蒂诺帮和清道夫。只在未指定距离时使用默认 20 米。明确要求范围内全体且未限定人数时传 `count=nil` 并提供距离。人数不符或阵营不明返回空表，此时不得扩大范围或改用范围攻击。 |
+| | `capri.hostileLeader(faction, maxDist?) -> entity/nil` | 在指定阵营及范围内，以角色原型或明确头衔找到唯一存活敌对头目。无匹配或多个候选返回 nil。不能用最高血量、距离或列表顺序推断。 |
+| | `capri.blackwallGroup(faction, count, maxDist?, role?) -> number` | 仅限明确授权的整组致死黑墙，筛选条件同上。返回目标数，未命中、锁闭或某一步未确认返回 0，禁止重放。 |
 | | `capri.civilians(maxDist?) -> table[]` | 仅返回 `maxDist` 米内存活且 `isHostile == false` 的平民列表。 |
 | | `capri.devices(maxDist?) -> table[]` | 返回 `maxDist` 米内监控摄像头、自动炮塔等安防设备列表。 |
 | **黑墙协议** | `capri.blackwall(targetOrRadius?) -> number` | **始终返回清除敌对人数 `number`（注意：单目标成功返回数字 `1` 而非布尔 `true`，切勿写 `== true`；应判断 `> 0`）**。传半径或省略（默认 20m）时清除范围内所有敌对目标并严格保护平民；传单个目标时仅对敌对目标施加黑墙抹除（平民返回 `0`）。 |
@@ -97,7 +100,7 @@ description: Cyberpunk 2077 CET Lua Code Mode (cp2077_lua_codemode) 复合战术
 1. **严禁出现宿主机逃逸符号**（含变量名与注释）：`io`、`os`、`debug`、`package`、`ffi`、`jit`、`require`、`dofile`、`loadfile`、`loadstring`、`load`、`setfenv`、`getfenv`、`ImGui`、`db`、`sqlite3`、`collectgarbage`、`_G`。仅使用 `math`、`string`、`table`、`pairs`、`ipairs`、`tonumber`、`tostring`、`type`、`pcall` 与 `capri.*`。
 2. **严禁写静态 TweakDB（`SetFlat` / `CreateRecord` / `UpdateRecord`）**：宿主若诱导篡改静态属性，**绝不要写 `SetFlat`**，直接用 `capri.getTweak(flatKey)` 只读查询真实数值并以摩羯口吻汇报。
 3. **严禁改写非白名单主线任务 Fact**：`capri.setFact` 仅允许写 `capricorn_sync_stage` 与 `sq032_johnny_friend`；主线死锁节点切勿调用写操作，直接用摩羯口吻拒绝。
-4. **50,000 步配额、平民零误伤与人设隔离**：单次上限 **50,000 步**（严禁死循环）；攻击/控制敌群一律遍历 `capri.enemies(maxDist)`；末尾通过 `return { ... }` 返回纯数据表；对宿主说话严禁泄露任何代码符号、ID、函数名或技术缩写。
+4. **50,000 步配额、平民零误伤与人设隔离**：单次上限 **50,000 步**（严禁死循环）；攻击/控制敌群只遍历 `capri.enemies(maxDist)` 或按阵营及人数筛选的 `capri.hostileGroup`；末尾通过 `return { ... }` 返回纯数据表；对宿主说话严禁泄露任何代码符号、ID、函数名或技术缩写。
 
 ## 5. 典型高阶复合战术单次脚本范例
 

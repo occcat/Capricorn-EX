@@ -32,12 +32,15 @@ export class PlaybackActivity {
     }
   }
 
-  settled(now: number, anchor: number, lastTranscript: number) {
+  settled(now: number, anchor: number, lastTranscript: number, fragment = "") {
     const last = this.voice.at(-1);
     // A quick filler may start just after a fast local receipt, then the
     // actual answer follows after a long pause.
+    // An unfinished word after a complete clause can be followed by more
+    // audio after >2s of silence. This affects capture only, never the score.
+    const quietMs = /[\p{L}\p{N}，,、；;]$/u.test(fragment.trimEnd()) ? 5000 : 2000;
     return last !== undefined && last >= anchor && now - anchor >= 6000 &&
-      now - Math.max(last, lastTranscript) >= 2000 && this.tailMs >= 1800;
+      now - Math.max(last, lastTranscript) >= quietMs && this.tailMs >= 1800;
   }
 
   get tailMs() {
@@ -85,6 +88,17 @@ export function characterErrors(reference: string, transcript: string) {
     }
   }
   return { edits: costs.at(-1)!, characters: target.length };
+}
+
+// Each sample includes the delay of the local timer and the periodic file
+// read. Never use this admission check to discard an in-flight evaluation.
+export function audioPacing(delays: number[], previous?: { stable: boolean }) {
+  const stats = distribution(delays);
+  // One good window can be a short lull in a sustained scheduling stall.
+  // Both windows run locally, before any paid connection is opened.
+  const stable = stats.count === 200 && stats.p95 !== null && stats.p95 <= 12 &&
+    stats.max !== null && stats.max <= 110;
+  return { ...stats, stable, ready: stable && previous?.stable === true };
 }
 
 export function distribution(values: number[]) {

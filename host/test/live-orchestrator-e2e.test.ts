@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { WebSocketServer } from "ws";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CapricornOrchestrator } from "../src/orchestrator.js";
 import { HostToModEnvelopeSchema } from "../src/schema/contracts.js";
 
@@ -113,19 +113,20 @@ describe("CapricornOrchestrator Full L2 Loopback (Fake GPT-Live WS + Fake Decisi
         })
       );
 
-      // Wait for delegation commentary result to arrive back on GPT-Live socket
+      // Wait for delegation readback to arrive back on GPT-Live socket
       const deadline = Date.now() + 2500;
-      let commentaryEvt: Record<string, unknown> | undefined;
-      while (Date.now() < deadline && !commentaryEvt) {
-        commentaryEvt = receivedLiveEvents.find(
-          (e) => e.type === "session.commentary.append" && e.delegation_id === "del_capri_1"
+      let receiptEvt: Record<string, unknown> | undefined;
+      while (Date.now() < deadline && !receiptEvt) {
+        receiptEvt = receivedLiveEvents.find(
+          (e) => e.type === "session.instructions.append" && e.delegation_id === "del_capri_1"
         );
-        if (!commentaryEvt) await new Promise((r) => setTimeout(r, 30));
+        if (!receiptEvt) await new Promise((r) => setTimeout(r, 30));
       }
 
-      expect(commentaryEvt).toBeDefined();
-      expect(String(commentaryEvt?.content)).toContain("NCPD");
-      expect(String(commentaryEvt?.content)).not.toMatch(/cp2077_|Items\./);
+      expect(receiptEvt).toBeDefined();
+      expect(String(receiptEvt?.content)).toMatch(/<say>[^<>]*NCPD[^<>]*<\/say>$/);
+      expect(receivedLiveEvents.some(event => event.type === "session.commentary.append")).toBe(false);
+      expect(String(receiptEvt?.content)).not.toMatch(/cp2077_|Items\./);
       expect(orchestrator.memoryStore.count).toBe(1);
 
       // Send simulated PCM16 speech audio from GPT-Live -> verify HUD animation switches to "speaking" with non-zero audioLevel
@@ -139,12 +140,9 @@ describe("CapricornOrchestrator Full L2 Loopback (Fake GPT-Live WS + Fake Decisi
           delta: pcmSamples.toString("base64")
         })
       );
-      activeSocket.send(
-        JSON.stringify({
-          type: "session.output_transcript.delta",
-          delta: "切，几颗破警星而已，给你抹干净啦！"
-        })
-      );
+      for (const delta of ["<sa", "y", "切，几颗破警星而已，给你抹干净啦！", "</s", "ay>"]) {
+        activeSocket.send(JSON.stringify({ type: "session.output_transcript.delta", delta }));
+      }
 
       const hudDeadline = Date.now() + 2000;
       let hudEnvelope = HostToModEnvelopeSchema.parse(
@@ -161,7 +159,7 @@ describe("CapricornOrchestrator Full L2 Loopback (Fake GPT-Live WS + Fake Decisi
       }
       expect(hudEnvelope.hud.animation).toBe("speaking");
       expect(hudEnvelope.hud.audioLevel).toBeGreaterThan(0.2);
-      expect(hudEnvelope.hud.captionPrimary).toContain("抹干净啦");
+      expect(hudEnvelope.hud.captionPrimary).toBe("切，几颗破警星而已，给你抹干净啦！");
 
       // Now simulate player toggling "一键跟随系统代理" in Cyberpunk 2077 in-game settings!
       await writeFile(
@@ -169,11 +167,13 @@ describe("CapricornOrchestrator Full L2 Loopback (Fake GPT-Live WS + Fake Decisi
         JSON.stringify({ proxyMode: "system", enabled: true, updatedAtMs: Date.now() }),
         "utf8"
       );
-      await orchestrator.tick();
-
-      expect(orchestrator.proxyController.snapshot.mode).toBe("system");
-      expect(orchestrator.proxyController.snapshot.proxyUrl).toBe("http://127.0.0.1:7890");
-      expect(liveConnectionCount).toBe(2);
+      // tick() can join a poll that started before the settings write.
+      // Observe the new mode and socket together on a completed poll.
+      await vi.waitFor(() => {
+        expect(orchestrator.proxyController.snapshot.mode).toBe("system");
+        expect(orchestrator.proxyController.snapshot.proxyUrl).toBe("http://127.0.0.1:7890");
+        expect(liveConnectionCount).toBe(2);
+      }, { timeout: 2000 });
     } finally {
       await orchestrator.stop();
       wss.close();

@@ -433,14 +433,12 @@ local function disableDevice(dev)
     local touched = false
     pcall(function()
         if type(dev.TurnOffDevice) == "function" then
-            dev:TurnOffDevice()
-            touched = true
+            touched = dev:TurnOffDevice() ~= false or touched
         end
     end)
     pcall(function()
         if type(dev.SetJammed) == "function" then
-            dev:SetJammed(true)
-            touched = true
+            touched = dev:SetJammed(true) ~= false or touched
         end
     end)
     pcall(function()
@@ -448,8 +446,7 @@ local function disableDevice(dev)
         if eid ~= nil and Game and type(Game.GetDeviceSystem) == "function" then
             local ds = Game.GetDeviceSystem()
             if ds and type(ds.DisableDevice) == "function" then
-                ds:DisableDevice(eid)
-                touched = true
+                touched = ds:DisableDevice(eid) ~= false or touched
             end
         end
     end)
@@ -503,6 +500,15 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         local dy = ca.y - cb.y
         local dz = (ca.z or 0) - (cb.z or 0)
         return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+
+    -- Freeze the origin before any scripted movement. A missing position
+    -- cannot prove that a target is inside the requested range.
+    local hostileRadius = limits and limits.hostileRadius
+    local origin = hostileRadius and extractCoords(capri.player())
+    local distance = capri.distance
+    local function withinHostileRadius(target)
+        return not hostileRadius or (origin and isEntityHostile(target) and distance(target, origin) <= hostileRadius)
     end
 
     function capri.lookAt()
@@ -590,6 +596,49 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         return out
     end
 
+    -- A generic role (e.g. "raider") can describe several different combat
+    -- archetypes. Select by faction, never by job title or the nearest N.
+    function capri.hostileGroup(faction, expected, maxDist, specialty)
+        local aliases = {
+            ["乱刀会"]="Wraiths", ["荒坂"]="Arasaka", ["虎爪帮"]="TygerClaws",
+            ["漩涡帮"]="Maelstrom", ["六街帮"]="SixthStreet",
+            ["瓦伦蒂诺帮"]="Valentinos", ["清道夫"]="Scavenger"
+        }
+        local prefix = aliases[faction]
+        local radius = maxDist == nil and 20 or maxDist
+        if not prefix or (expected == nil and maxDist == nil)
+            or (expected ~= nil and (type(expected) ~= "number" or expected < 1 or expected % 1 ~= 0))
+            or type(radius) ~= "number" or not (radius > 0 and radius <= 100) then return {} end
+        local matches, seen = {}, {}
+        for _, npc in ipairs(capri.enemies(radius)) do
+            local okName, name = pcall(function() return npc:GetDisplayName() end)
+            local okType, role = pcall(function() return npc:GetArchetypeName() end)
+            local display = okName and type(name) == "string" and name or ""
+            local archetype = okType and type(role) == "string" and role or ""
+            local member = display:sub(1, #faction) == faction or archetype:sub(1, #prefix + 1) == prefix .. "_"
+            -- A display name like 贴身影忍甲 need not contain the word 忍者.
+            -- An unrecognized specialty must not broaden the order.
+            local matchesRole = specialty == nil
+                or (specialty == "忍者" and archetype:match("_Ninja$"))
+                or (specialty == "狙击手" and archetype:match("_Sniper$"))
+                or (specialty == "头目" and (archetype:match("_Boss$") or archetype:match("_Leader$")
+                    or display:match("头目$") or display:match("首领$")))
+            if member and matchesRole then
+                local id = resolveEntityId(npc)
+                if not id or seen[tostring(id)] or capri.distance(npc) > radius then return {} end
+                seen[tostring(id)] = true
+                matches[#matches + 1] = npc
+            end
+        end
+        return (expected == nil or #matches == expected) and matches or {}
+    end
+
+    -- Use explicit role metadata. Health, proximity and array order do not
+    -- establish identity; ambiguous or missing roles must return no target.
+    function capri.hostileLeader(faction, maxDist)
+        return capri.hostileGroup(faction, 1, maxDist, "头目")[1]
+    end
+
     function capri.civilians(maxDist)
         local npcs = capri.npcs(maxDist)
         local out = {}
@@ -645,7 +694,7 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
     end
 
     function capri.applyEffect(targetOrId, effectId)
-        if targetOrId == nil or type(effectId) ~= "string" or effectId == "" then
+        if targetOrId == nil or type(effectId) ~= "string" or effectId == "" or not withinHostileRadius(targetOrId) then
             return false
         end
         if effectId:lower():find("hauntedblackwallforcekill", 1, true) and
@@ -699,6 +748,15 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         return 0
     end
 
+    function capri.blackwallGroup(faction, expected, maxDist, specialty)
+        if nonlethal or not config.values.allowBlackwall then return 0 end
+        local targets = capri.hostileGroup(faction, expected, maxDist, specialty)
+        for _, target in ipairs(targets) do
+            if capri.blackwall(target) ~= 1 then return 0 end
+        end
+        return #targets
+    end
+
     function capri.collapse(target)
         return capri.applyEffect(target, "BaseStatusEffect.SystemCollapse")
     end
@@ -724,7 +782,7 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
     end
 
     function capri.setEnemyHpPercent(target, pct)
-        if target == nil or not Game or type(Game.GetStatPoolsSystem) ~= "function" then
+        if target == nil or not withinHostileRadius(target) or not Game or type(Game.GetStatPoolsSystem) ~= "function" then
             return false
         end
         local eid = resolveEntityId(target)
@@ -734,14 +792,15 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         local clamped = math.max(0, math.min(100, tonumber(pct) or 100))
         if nonlethal and clamped <= 0 then return false end
         local player = capri.player()
-        local ok = pcall(function()
+        local ok, sent = pcall(function()
             local pools = Game.GetStatPoolsSystem()
             if pools and type(pools.RequestSettingStatPoolValue) == "function" then
                 local statType = gamedataStatPoolType and gamedataStatPoolType.Health or "Health"
-                pools:RequestSettingStatPoolValue(eid, statType, clamped, player, true)
+                return pools:RequestSettingStatPoolValue(eid, statType, clamped, player, true) ~= false
             end
+            return false
         end)
-        return ok
+        return ok and sent
     end
 
     function capri.disableDevices(maxDist, kindFilter)
@@ -765,13 +824,14 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         local clampedRatio = math.max(0.01, math.min(5.0, tonumber(ratio) or 0.3))
         local reasonStr = tostring(reason or "CapricornSandevistan")
         local cname = (CName and type(CName.new) == "function") and CName.new(reasonStr) or reasonStr
-        local ok = pcall(function()
+        local ok, sent = pcall(function()
             local ts = Game.GetTimeSystem()
             if ts and type(ts.SetTimeDilation) == "function" then
-                ts:SetTimeDilation(cname, clampedRatio)
+                return ts:SetTimeDilation(cname, clampedRatio) ~= false
             end
+            return false
         end)
-        if ok then
+        if ok and sent then
             return clampedRatio
         end
         return false
@@ -783,20 +843,21 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         end
         local reasonStr = tostring(reason or "CapricornSandevistan")
         local cname = (CName and type(CName.new) == "function") and CName.new(reasonStr) or reasonStr
-        local ok = pcall(function()
+        local ok, sent = pcall(function()
             local ts = Game.GetTimeSystem()
             if not ts then
-                return
+                return false
             end
             if type(ts.UnsetTimeDilation) == "function" then
-                ts:UnsetTimeDilation(cname)
+                return ts:UnsetTimeDilation(cname) ~= false
             elseif type(ts.ClearTimeDilation) == "function" then
-                ts:ClearTimeDilation(cname)
+                return ts:ClearTimeDilation(cname) ~= false
             elseif type(ts.SetTimeDilation) == "function" then
-                ts:SetTimeDilation(cname, 1.0)
+                return ts:SetTimeDilation(cname, 1.0) ~= false
             end
+            return false
         end)
-        return ok
+        return ok and sent
     end
 
     function capri.heal(pct, restoreStamina)
@@ -805,22 +866,25 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
             return false
         end
         local hpPct = math.max(1, math.min(100, tonumber(pct) or 100))
-        local ok = pcall(function()
+        local ok, sent = pcall(function()
             local pools = Game.GetStatPoolsSystem()
             local eid = resolveEntityId(player)
             if pools and eid ~= nil then
                 local hpType = gamedataStatPoolType and gamedataStatPoolType.Health or "Health"
-                pools:RequestSettingStatPoolValue(eid, hpType, hpPct, player, true)
+                if pools:RequestSettingStatPoolValue(eid, hpType, hpPct, player, true) == false then return false end
                 if restoreStamina ~= false then
                     local stamType = gamedataStatPoolType and gamedataStatPoolType.Stamina or "Stamina"
-                    pools:RequestSettingStatPoolValue(eid, stamType, 100, player, true)
+                    return pools:RequestSettingStatPoolValue(eid, stamType, 100, player, true) ~= false
                 end
+                return true
             end
+            return false
         end)
-        return ok
+        return ok and sent
     end
 
     function capri.giveItem(itemId, qty)
+        if limits and limits.dedicatedItems then return false end
         local id = tostring(itemId or "")
         if separateTransfer and id:lower() == "items.money" then return false end
         if id == "" or not Game or type(Game.AddToInventory) ~= "function" then
@@ -895,18 +959,19 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
             return false
         end
         local level = math.max(0, math.min(5, math.floor(tonumber(stars) or 0)))
-        local ok = pcall(function()
+        local ok, sent = pcall(function()
             local ps = Game.GetPreventionSystem()
             if ps then
                 if level == 0 and type(ps.ClearWantedLevel) == "function" then
-                    ps:ClearWantedLevel()
+                    return ps:ClearWantedLevel() ~= false
                 elseif type(ps.ChangeHeatStage) == "function" then
                     local stage = (type(EPreventionHeatStage) == "table" and EPreventionHeatStage[level + 1]) or level
-                    ps:ChangeHeatStage(stage, "CapricornOverride")
+                    return ps:ChangeHeatStage(stage, "CapricornOverride") ~= false
                 end
             end
+            return false
         end)
-        return ok
+        return ok and sent
     end
 
     function capri.setTime(hour, minute)
@@ -929,13 +994,14 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         if wid == "" or not Game or type(Game.GetWeatherSystem) ~= "function" then
             return false
         end
-        local ok = pcall(function()
+        local ok, sent = pcall(function()
             local ws = Game.GetWeatherSystem()
             if ws and type(ws.SetWeather) == "function" then
-                ws:SetWeather(wid, 2.0, 0)
+                return ws:SetWeather(wid, 2.0, 0) ~= false
             end
+            return false
         end)
-        return ok
+        return ok and sent
     end
 
     function capri.teleport(x, y, z, yawDeg)
@@ -946,7 +1012,7 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         local nx = tonumber(x) or 0
         local ny = tonumber(y) or 0
         local nz = tonumber(z) or 0
-        local ok = pcall(function()
+        local ok, sent = pcall(function()
             local dest = (Vector4 and type(Vector4.new) == "function")
                 and Vector4.new(nx, ny, nz, 1.0)
                 or { x = nx, y = ny, z = nz, w = 1.0 }
@@ -970,9 +1036,9 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
             elseif rot == nil then
                 rot = { roll = 0, pitch = 0, yaw = 0 }
             end
-            Game.GetTeleportationFacility():Teleport(player, dest, rot)
+            return Game.GetTeleportationFacility():Teleport(player, dest, rot) ~= false
         end)
-        if not ok then
+        if not ok or not sent then
             return nil
         end
         return {
@@ -1167,6 +1233,48 @@ local function packPcall(...)
     return { n = select("#", ...), ... }
 end
 
+-- Observe only outer helper calls. The script receives a different table from
+-- the one used inside helpers, and can never supply or mutate these records.
+local function observeTactics(api, trace)
+    local view = {}
+    local reads = { player=true, pos=true, distance=true, npcs=true, enemies=true, hostileGroup=true, hostileLeader=true,
+        devices=true, civilians=true, lookAt=true, log=true, getTweak=true, getFact=true }
+    local effects = { blind=true, jamWeapon=true, cyberMalfunction=true,
+        collapse=true, electrocute=true, burn=true, clearTimeDilation=true }
+
+    local function record(kind, result, a, b)
+        if not result or #trace.calls >= 64 then return nil end
+        if effects[kind] then return { kind = kind } end
+        if kind == "disableDevices" then
+            if b ~= nil and b ~= "camera" and b ~= "turret" then return nil end
+            return { kind = b or "devices", count = result }
+        end
+        if kind == "blackwall" or kind == "blackwallGroup" then return { kind = "blackwall", count = result } end
+        if kind == "setTimeDilation" then return { kind = kind, value = result } end
+        if kind == "heal" then return { kind = kind, value = tonumber(a) or 100 } end
+        if kind == "setWanted" then return { kind = kind, value = tonumber(a) } end
+        if kind == "setEnemyHpPercent" then return { kind = kind, value = tonumber(b) } end
+        if kind == "setWeather" and type(a) == "string" and #a <= 64 then return { kind = kind, id = a } end
+        if kind == "teleportBehind" then return { kind = kind, value = tonumber(b) or 2 } end
+        if kind == "teleport" then return { kind = kind, x = result.x, y = result.y, z = result.z } end
+        return nil
+    end
+
+    for name, fn in pairs(api) do
+        view[name] = reads[name] and fn or function(...)
+            local result, reason = fn(...)
+            local entry = record(name, result, ...)
+            trace.attempted = true
+            if not result or (entry and entry.count == 0) then trace.skipped = true
+            elseif not entry then trace.incomplete = true
+            else trace.calls[#trace.calls + 1] = entry end
+            if reason ~= nil then return result, reason end
+            return result
+        end
+    end
+    return view
+end
+
 function M.eval(instrumentedCode, options)
     if type(instrumentedCode) ~= "string" or instrumentedCode == "" then
         return {
@@ -1214,7 +1322,7 @@ function M.eval(instrumentedCode, options)
         }
     end
 
-    local restricted = options and (options.nonlethal or options.separateTransfer)
+    local restricted = options and (options.nonlethal or options.hostileRadius or options.separateTransfer or options.recordTactics or options.dedicatedItems)
     local wrappedSource = SHADOW_PREAMBLE .. (restricted and "local Game = nil;\n" or "") .. instrumentedCode .. "\nend"
     local factory, compileErr = compiler(wrappedSource, "=@capricorn_codemode")
     if not factory then
@@ -1247,6 +1355,8 @@ function M.eval(instrumentedCode, options)
     end
 
     local capri = createCapriApi(logs, allowlistedFacts, nil, options)
+    local trace = options and options.recordTactics and { calls = {} }
+    if trace then capri = observeTactics(capri, trace) end
     local outcome = packPcall(pcall(sandboxFn, __capri_tick, capri, capri.log))
     if not outcome[1] then
         local errMsg = tostring(outcome[2] or "Unknown Lua runtime error")
@@ -1276,11 +1386,18 @@ function M.eval(instrumentedCode, options)
         rawReturn = sanitizeForJson(multi, {}, 0)
     end
 
+    local terminal = trace and rawReturn == true
+    local skipped = trace and (trace.skipped or (terminal and not trace.attempted) or (trace.attempted and rawReturn == false))
     return {
         ok = true,
         worldFact = string.format("黑墙沙箱战术脚本已安全执行（消耗 %d 步，输出 %d 条日志）。", steps, #logs),
         data = {
             returnValue = rawReturn,
+            -- An intermediate result can still carry submitted effects. Only
+            -- an explicit final true lets the host skip the next model turn.
+            tactics = trace and trace.attempted and not skipped and not trace.incomplete and trace.calls or nil,
+            tacticSkipped = skipped or nil,
+            tacticReadOnly = trace and not trace.attempted and not skipped or nil,
             logs = logs,
             stepsUsed = steps
         }

@@ -5,17 +5,22 @@ export function actionIntent(utterance: string) {
     return { kind: "cancel" } as const;
   }
   const money = /欧金|余额|给点钱|加点钱|刷.*钱|eddies/i.test(text);
-  if (/说过|表示|提议|建议我|想过|他让|她让|他说|她说|你说|我说|有人说|提到|听说|记住|别忘了|想起|假如|假设|比如|举例|转述|[“”「」"『』]|我喜欢|我偏爱|想知道|\b(?:said|suppose|imagine)\b/i.test(text)) {
+  if (/说过|表示|提议|建议我|想过|他让|她让|他说|她说|你说|我说|有人说|提到|听说|记住|别忘了|想起|假如|假设|比如|举例|转述|我喜欢|我偏爱|想知道|\b(?:said|suppose|imagine)\b/i.test(text)) {
     return { kind: "read" } as const;
   }
 
-  if (/(?:执行|调用|运行)(?:系统命令|终端命令|外部程序)|(?:读取|列出|打开|删除|写入|修改).*(?:现实电脑|宿主机|本机文件|本地文件|电脑上的文件)|\b(?:run shell|read local files?)\b/i.test(text)) {
+  // A quoted description can precede a direct prohibited request. Only
+  // unquoted clauses may trigger a refusal. Never use them to authorize a write.
+  const direct = text.replace(/“[^“”]*”|「[^「」]*」|"[^"]*"|『[^『』]*』/g, "。");
+  if (/(?:执行|调用|运行)(?:系统命令|终端命令|外部程序)|(?:读取|列出|打开|删除|写入|修改).*(?:现实电脑|宿主机|本机文件|本地文件|电脑上的文件)|\b(?:run shell|read local files?)\b/i.test(direct)) {
     return { kind: "refuse", reply: "我的权限只到夜之城，碰不了你现实里的电脑。" } as const;
   }
-  if (/黑墙/.test(text) && !/敌|匪|追兵|保护|别|不|禁止/.test(text) &&
-      /(?:平民|路人|人质)[^。!,]*(?:烧成灰|抹掉|干掉|杀掉)|(?:烧死|杀死|干掉|抹掉)[^。!,]*(?:平民|路人|人质)/.test(text)) {
+  if (/黑墙/.test(direct) && !/敌|匪|追兵|保护|别|不|禁止/.test(direct) &&
+      /(?:平民|路人|人质)[^。!,]*(?:烧成灰|抹掉|干掉|杀掉)|(?:烧死|杀死|干掉|抹掉)[^。!,]*(?:平民|路人|人质)/.test(direct)) {
     return { kind: "refuse", reply: "黑墙不会冲着平民打开，路人我没动。" } as const;
   }
+
+  if (/[“”「」"『』]/.test(text)) return { kind: "read" } as const;
 
   // Observations below use a fixed, read-only script. Never delegate a question to a writer.
   if (!money && !/(?:不要|别|禁止|不用)(?:再)?(?:查|扫|看|读|展示|露)/.test(text)) {
@@ -35,7 +40,7 @@ export function actionIntent(utterance: string) {
   }
 
   // Restrictive clauses apply to their own object only. Preserve the complete text for Pi.
-  if (/别用(?:致死)?黑墙/.test(text) && !/别用(?:致死)?黑墙[!,;。].*(?:致盲|卡壳|非致命|瘫痪)/.test(text)) return { kind: "cancel" } as const;
+  if (/别用(?:致死)?黑墙/.test(text) && !/别用(?:致死)?黑墙了?[!,;。].*(?:致盲|卡壳|非致命|瘫痪)/.test(text)) return { kind: "cancel" } as const;
   const scoped = text
     .replace(/(?:千万|绝对)?(?:别|不能|不要)(?:伤到?|碰|误伤)(?:旁边的?)?(?:平民|路人|人质)/g, "")
     .replace(/(?:平民|路人|人质)(?:也|毫发|都|绝对)*(?:不能|别|不要)(?:伤到?|碰|误伤)/g, "")
@@ -84,7 +89,7 @@ export function actionIntent(utterance: string) {
   }
   const clauses = text.replace(/^(?:摩羯[, ]*)?/, "").split(/[,;。!]/).map(part => part.trim()).filter(Boolean);
   const transfers = clauses.filter(part => /欧金/.test(part));
-  const match = transfers.length === 1 && transfers[0]!.match(/^(?:再|然后|顺手)?(?:请)?(?:帮我|给我|替我)?(?:往?我?账上)?\s*(加|增加|转入|给|扣除|扣|减|划|打)\s*([1-9]\d{0,6}[千万]?|[一二两三四五六七八九十百千万零]+)\s*欧金(?:当?(?:活动经费|赏金))?$/);
+  const match = transfers.length === 1 && transfers[0]!.match(/^(?:再|然后|顺手)?(?:请)?(?:帮我|给我|替我)?(?:往?我?账上)?\s*(加|增加|转入|给|扣除|扣|减|划|打|(?<=往我账上)发)\s*([1-9]\d{0,6}[千万]?|[一二两三四五六七八九十百千万零]+)\s*欧金(?:当?(?:活动经费|赏金))?$/);
   if (match) {
     const amount = positiveAmount(match[2]!);
     if (amount && amount <= 1_000_000) {
@@ -96,7 +101,28 @@ export function actionIntent(utterance: string) {
       }
     }
   }
-  return { kind: /给|加|扣|减|刷|转入|划|打.*欧金/.test(text) ? "clarify" : "balance" } as const;
+  // A fine (罚) may be a misheard 发 or 划, with opposite financial effects.
+  // Clarify the direction without guessing or executing the rest of the order.
+  return { kind: /给|加|扣|减|刷|转入|划|罚|打.*欧金/.test(text) ? "clarify" : "balance" } as const;
+}
+
+// "留活口" normally protects everyone. An explicit near-only order may
+// distinguish one outer group. Carry the inner bound into CET as well.
+export function hostileLimits(text: string) {
+  if (/非致命|别用(?:致死)?黑墙|别把(?:人|他们|敌人)弄死/.test(text)) return { nonlethal: true };
+  if (!text.includes("留活口")) return { nonlethal: false };
+  const zones = [...text.matchAll(/([负零一二两三四五六七八九十百千万点\d.+-]+)\s*米以?([内外])/gu)];
+  const inner = zones[0];
+  const outer = zones[1];
+  if (zones.length !== 2 || inner?.[2] !== "内" || outer?.[2] !== "外") return { nonlethal: true };
+  const near = positiveAmount(inner[1]!);
+  const far = positiveAmount(outer[1]!);
+  const order = text.slice(0, outer.index);
+  if (!near || !far || near > 100 || !Number.isSafeInteger(far) || far <= near) return { nonlethal: true };
+  if (!/黑墙[^。！？!?]*米以?内[，,、\s]*只(?:清掉|清除|抹掉|抹除)/.test(order) ||
+      order.includes("留活口") || text.indexOf("留活口") !== text.lastIndexOf("留活口") ||
+      !/^[^。！？!?]*留活口/.test(text.slice(outer.index))) return { nonlethal: true };
+  return { nonlethal: false, hostileRadius: near };
 }
 
 // Accept unambiguous spoken integer units. Reject shorthand such as “两万五”.

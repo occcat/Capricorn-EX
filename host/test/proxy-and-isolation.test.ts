@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OpenAiDecisionRouter } from "../src/decisions/openai-decisions.js";
 import { containsPersonaLeak, sanitizeToWorldFact } from "../src/decisions/persona-isolation.js";
 import { ConversationMemoryStore } from "../src/memory/memory-store.js";
@@ -153,6 +153,29 @@ describe("PersonaIsolationGate & OpenAiDecisionRouter", () => {
       })])
     });
   });
+});
+
+it("allows cold route startup without extending the persona gate or replaying an aborted request", async () => {
+  const deadlines = vi.spyOn(AbortSignal, "timeout");
+  try {
+    const fetchFn = vi.fn(async () => {
+      throw new DOMException("deadline", "TimeoutError");
+    });
+    for (const timeoutMs of [undefined, 17]) {
+      const failures: string[] = [];
+      const router = new OpenAiDecisionRouter({
+        apiKey: "unit", timeoutMs, fetchFn,
+        onFallback: failure => failures.push(failure.stage + " " + failure.reason)
+      });
+      expect((await router.evaluateTurn("配齐装备并转账")).source).toBe("local-fallback");
+      expect(await router.isolateWorldOutcome("请求已发出。", "结果未知。")).toBe("请求已发出。");
+      expect(failures).toEqual(["route timeout", "persona timeout"]);
+    }
+    expect(deadlines.mock.calls.map(call => call[0])).toEqual([4000, 2500, 17, 17]);
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+  } finally {
+    deadlines.mockRestore();
+  }
 });
 
 it("distinguishes an explicit refusal from a malformed response or transport outage without exposing raw errors", async () => {

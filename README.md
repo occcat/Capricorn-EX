@@ -171,10 +171,10 @@ flowchart TB
 - **第 2 层（CET 运行时隔离沙箱 `mod/modules/lua_sandbox.lua`）**：严格对齐官方 CET `LuaSandbox.cpp` 规范，通过 `SHADOW_PREAMBLE` 局部变量词法遮蔽敏感全局符号，执行 **50,000 步硬配额熔断**（`BLACKWALL_STEP_QUOTA_EXCEEDED`，毫秒级切断死循环与无限递归且绝不阻塞游戏渲染），并对返回值做循环引用与深度受限净化。
 - **31 个 `capri.*` RED4 战术辅助 API**：覆盖宿主姿态与三维测距、准星锁定、敌群/平民/安防设备分层扫描、黑墙脉冲、7 种原生 RED4 快速破解异常状态（系统崩溃、义眼致盲、武器卡壳、义体过载、电磁短路、义体过热等）、精准敌方血量控制、摄像头/炮塔批量瘫痪、斯安威斯坦时间延缓、三维折跃与自动敌后背刺定位、背包/欧金/载具/通缉/天象调节以及只读 TweakDB / Quest Fact 自省。
 
-### 4. 原生 Skill Over MCP 与四级无头仿真评测体系
+### 4. 原生 Skill Over MCP、分级测试与音频评测
 
 - **原生 Skill Over MCP（`host/src/mcp/game-mcp-server.ts` + `skills/`）**：通过 MCP `initialize` `instructions`、`skill://capricorn-ex/cet-lua-codemode/SKILL.md` 与 `skill://capricorn-ex/blackwall-protocol/SKILL.md` 资源、`skill://capricorn-ex/{skillName}/SKILL.md` URI 模板、可携带 `objective` 意图的 `prompts/*` 以及 `cp2077_read_skill` 工具按需供给精确常量与沙箱红线；遇错时附带结构化 `recoveryHint` 驱动单轮自愈。
-- **L0 → L3 四级无头仿真与 24 场景隔离盲测**：内置独立无头 **LuaJIT 2.1** CET + RED4 世界仿真器（`HeadlessCetSimulator`），无需启动 Windows 游戏进程即可在毫秒级验证真实 `mod/init.lua`、`sol_imgui` 9 态绘制与战场状态变迁；L3 基准在进程级隔离沙箱中驱动 `pi`（`gpt-6.2-sol`）完成 24 场景 Profile A（Baseline）vs Profile B（Optimized Skill Over MCP）A/B 盲测对比，详实指标与结论见 [`./docs/mcp-ab-evaluation.md`](./docs/mcp-ab-evaluation.md)。
+- **本地回归测试**用 LuaJIT 2.1 无头世界加载生产 `mod/init.lua`，验证 HUD、工具执行与 IPC。线上测试包括 [24 场 Pi 工具盲测](docs/mcp-ab-evaluation.md)和 [27 场真实音频复测](docs/l3-tactical-stability.md)，分别检查工具调用、复杂委托时延和口播准确性。
 
 ## 摩羯的九种全息动画状态
 
@@ -202,7 +202,7 @@ flowchart TB
 # 运行 TypeScript 严格类型检查（零 any）
 cd host && npm run typecheck
 
-# 运行 L0（纯逻辑与黑墙防火墙）+ L1（无头 LuaJIT 2.1 CET + RED4 仿真）+ L2（双工语音与 Skill Over MCP 回环），零 API 费用
+# 运行 L1 纯逻辑及 L2 游戏、语音与 MCP 本地回环测试，无 API 费用
 cd host && npm test
 
 # 作为独立标准 Game MCP Server 启动（默认开启 Profile B 原生 Skill Over MCP）
@@ -224,7 +224,7 @@ node scripts/pack-nexus.mjs
 - [`AGENTS.md`](AGENTS.md)：仓库工程纪律、分支/Commit 规范、代码风格与分级测试总纲
 - [`docs/architecture.md`](docs/architecture.md)：三层运行时拓扑、双层黑墙 Lua 沙箱、原生 Skill Over MCP 与 9 态全息 HUD 设计
 - [`docs/protocol-and-proxy.md`](docs/protocol-and-proxy.md)：CET 本地 IPC 契约与系统代理热切换协议
-- [`docs/testing.md`](docs/testing.md)：L0 → L3 成本感知分级测试与独立无头 LuaJIT 2.1 CET 仿真架构
+- [分级测试与音频评测](docs/testing.md)
 - [`./docs/mcp-ab-evaluation.md`](./docs/mcp-ab-evaluation.md)：24 场景隔离 `pi`（`gpt-6.2-sol`）原生 Skill Over MCP A/B 盲测评估报告
 - [`docs/nexus-publishing.md`](docs/nexus-publishing.md) 与 [`docs/nexus-description.bbcode`](docs/nexus-description.bbcode)：Nexus Mods 打包结构与上传页 BBCode 模板
 

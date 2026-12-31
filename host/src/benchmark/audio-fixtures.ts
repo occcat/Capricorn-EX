@@ -15,14 +15,16 @@ export function audioInvocation(args: string[]) {
   const selected = args.find(arg => arg.startsWith("--ids="))?.slice(6).split(",");
   const dir = args.find(arg => arg.startsWith("--dir="))?.slice(6);
   const run = args.find(arg => arg.startsWith("--run="))?.slice(6);
-  if (!dir || (run !== undefined && !/^[a-z0-9][a-z0-9-]{0,60}$/.test(run)) ||
-      args.some(arg => !/^(--live|--magpie|--prepare|--(dir|ids|run)=.+)$/.test(arg)) ||
+  const concurrency = args.find(arg => arg.startsWith("--concurrency="))?.slice(14);
+  const paced = args.includes("--pace-check");
+  if ((paced && concurrency !== "1") || !dir || (concurrency !== undefined && (!run || !/^[1-3]$/.test(concurrency))) || (run !== undefined && !/^[a-z0-9][a-z0-9-]{0,60}$/.test(run)) ||
+      args.some(arg => !/^(--live|--magpie|--prepare|--pace-check|--(dir|ids|run|concurrency)=.+)$/.test(arg)) ||
       args.some((arg, index) => args.findIndex(other => other.split("=")[0] === arg.split("=")[0]) !== index) ||
       selected?.some((id, index) => selected.indexOf(id) !== index || !voiceScenes.some(scene => scene.id === id)) ||
       (args.includes("--prepare") === (run !== undefined))) {
-    throw new Error("Specify --dir=path and either --prepare or --run=name, optionally --ids=S01,H01");
+    throw new Error("Specify --dir=path and either --prepare or --run=name, optionally --ids=S01,H01 and --concurrency=1..3 for a run. --pace-check requires --concurrency=1");
   }
-  return { dir: path.resolve(dir), run, scenes: voiceScenes.filter(scene => !selected || selected.includes(scene.id)) };
+  return { dir: path.resolve(dir), run, paced, concurrency: Number(concurrency ?? 3), scenes: voiceScenes.filter(scene => !selected || selected.includes(scene.id)) };
 }
 
 const fixtureInfo = z.object({

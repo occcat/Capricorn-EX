@@ -38,12 +38,14 @@ flowchart LR
 1. **语音与灵魂表现层（`host/src/live/` + `SOUL.md`）**
    - 通过 `wss://api.openai.com/v1/live/sessions` 建立全双工 24kHz PCM16 语音会话（模型默认 `gpt-live-1.1`，开启 `delegation: { type: "client", acknowledgement_delay_ms: 800 }`）。
    - 本层只承载 `SOUL.md` 人格指令、相关性检索召回的长期对话记忆与脱敏后的游戏世界体感事实，绝不直接拼入底层代码标识符、工具 JSON Schema 或报错堆栈。
+   - 委托使用同一编号关联等待、执行与回执。按住说话时，收到回执前最多放行一次简短应声。Host 对金额、百分比和已知型号转换中文读法，通过 `<say>` 请求朗读。等待与截断行为见[语音与 IPC 协议](protocol-and-proxy.md)。
 2. **微决策与人设输出隔离层（`host/src/decisions/`）**
    - 调用 OpenAI Decisions API（`POST https://api.openai.com/v1/decisions`，模型 `gpt-6-luna`），在本地确定性启发式分类器之上提供低延迟强类型分类：
-     - **输入与转写侧**：单次评估 `route`（`chat_only` | `fast_action` | `pi_agent`）、`animation`（9 态摩羯全息表情动作，含 `blackwall_breach`）、`glitch_level`（0..3 级 Relic 故障强度）与 `memory_worthy`（是否沉淀长期记忆）。
+     - **输入与转写侧**单次评估 `route`（`chat_only` | `fast_action` | `pi_agent`）、`animation`（9 态摩羯全息表情动作，含 `blackwall_breach`）、`glitch_level`（0..3 级 Relic 故障强度）与 `memory_category`（`none` | `preference` | `episode` | `promise`）。
      - **输出隔离侧（`PersonaIsolationGate`）**：剥离后台工具返回的 `Items.*`、`Vehicle.*`、`BaseStatusEffect.*`、`capri.*`、`cp2077_*`、`BLACKWALL_*` 等引擎符号、Lua 脚本片段、三维坐标浮点数与 AI 客服口癖，经 `containsPersonaLeak` 谓词校验零残留后才转为体感提示词回注 GPT-Live。
 3. **纯游戏工具大脑与 CET 桥接层（`host/src/agent/` + `host/src/mcp/` + `mod/`）**
-   - 内嵌 `@earendil-works/pi-coding-agent`（锁定 OpenAI Provider，**宿主行动代理默认模型统一为 `gpt-6.2-sol`**），显式配置 `noTools: "builtin"`、`tools: []` 并物理屏蔽 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls` 等全部宿主机系统工具。
+   - 内嵌 `@earendil-works/pi-coding-agent`，锁定 OpenAI Provider，默认模型为 `gpt-6.2-sol`。配置 `noTools: "builtin"`，在 `tools` 和 `customTools` 中只注册游戏工具，并排除全部宿主机系统工具。
+   - 完整战术批次由 CET 记录实际调用，Host 校验类型并生成“已请求、效果未确认”的回执。符合条件的批次可省去 Pi 的总结轮。单独划款仍须核对全部前置回执。
    - 启动期 `assertZeroHostSystemTools()` 对激活工具列表做白名单硬熔断校验，任何非 `cp2077_*` 前缀或命中 `FORBIDDEN_HOST_SYSTEM_TOOLS` 的工具立即抛出 `SecurityIsolationError` 中止启动。
    - `host/src/mcp/game-mcp-server.ts` 将同一套 `cp2077_*` 游戏工具、只读状态/图鉴资源与原生 **Skill Over MCP** 战术手册暴露为标准 JSON-RPC 2.0 MCP Server。
 

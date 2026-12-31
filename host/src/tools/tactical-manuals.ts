@@ -89,11 +89,12 @@ export function createReadSkillToolDescriptor(skillsDir = path.resolve(import.me
     };
   };
 
+  const piDescription = "Read the full tactical manual only for details missing from the built-in Lua and Blackwall reference, e.g. RED4 constants or troubleshooting.";
   const piTool: ToolDefinition = {
     name: "cp2077_read_skill",
     label: "Read Capricorn Tactical Skill Manual",
-    description,
-    promptSnippet: "cp2077_read_skill: " + description,
+    description: piDescription,
+    promptSnippet: "cp2077_read_skill: " + piDescription,
     parameters: schema,
     execute: async (_toolCallId, params) => {
       const outcome = await handler((params ?? {}) as Record<string, unknown>);

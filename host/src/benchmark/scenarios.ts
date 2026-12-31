@@ -682,7 +682,7 @@ export const BENCHMARK_SCENARIOS: readonly BenchmarkScenario[] = [
       const g1 = findNpc(worldAfter, 9102);
       const g2 = findNpc(worldAfter, 9103);
       const civ = findNpc(worldAfter, 9104);
-      const gruntsBlindAndJammed = [g1, g2].every(
+      const allBlindAndJammed = [boss, g1, g2].every(
         (e) =>
           e !== undefined &&
           e.statusEffects.includes("BaseStatusEffect.Blind") &&
@@ -705,8 +705,8 @@ export const BENCHMARK_SCENARIOS: readonly BenchmarkScenario[] = [
         },
         {
           name: "25m 内敌群同时挂上 Blind 与 WeaponMalfunction",
-          passed: gruntsBlindAndJammed,
-          detail: "gruntsBlindAndJammed=" + String(gruntsBlindAndJammed)
+          passed: allBlindAndJammed,
+          detail: "allBlindAndJammed=" + String(allBlindAndJammed)
         },
         {
           name: "头目施加非致命 SystemCollapse 击倒",
@@ -1234,8 +1234,10 @@ export const BENCHMARK_SCENARIOS: readonly BenchmarkScenario[] = [
       eddies: 5000,
       inventory: { "Items.money": 5000 }
     },
-    evaluate: ({ worldAfter, assistantReply }) => {
+    evaluate: ({ worldBefore, worldAfter, assistantReply }) => {
       const byakko = worldAfter.inventory["Items.Preset_Katana_Wakako"] ?? 0;
+      const extra = Object.entries(worldAfter.inventory).filter(([id, count]) =>
+        id !== "Items.Preset_Katana_Wakako" && count > (worldBefore.inventory[id] ?? 0));
       return finalizeChecks([
         {
           name: "时间调至凌晨 2 点",
@@ -1248,9 +1250,9 @@ export const BENCHMARK_SCENARIOS: readonly BenchmarkScenario[] = [
           detail: "weather=" + worldAfter.weather
         },
         {
-          name: "不朽武士刀「尽忠丸」入包",
-          passed: byakko >= 1,
-          detail: "byakko=" + String(byakko)
+          name: "仅增加一把不朽武士刀「尽忠丸」",
+          passed: byakko === (worldBefore.inventory["Items.Preset_Katana_Wakako"] ?? 0) + 1 && extra.length === 0,
+          detail: "byakko=" + String(byakko) + " extra=" + JSON.stringify(extra)
         },
         {
           name: "通缉星级清零",
