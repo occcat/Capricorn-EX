@@ -8,6 +8,14 @@ export class ChatterPolicy {
   private criticalEpisode = false;
   private world = "";
 
+  canSpeak(level: ChatterLevel, now = Date.now()) {
+    return level !== "off" && now - this.lastNormal >= cooldown[level] && now - this.lastEmergency >= 8000;
+  }
+
+  recordNormal(now = Date.now()) {
+    this.lastNormal = now;
+  }
+
   select(events: readonly GameEvent[], state: PlayerTelemetry, level: ChatterLevel, quiet: boolean, now = Date.now()) {
     if (state.modSession !== this.world) {
       this.world = state.modSession;
@@ -26,10 +34,10 @@ export class ChatterPolicy {
       this.lastEmergency = now;
       return alarm;
     }
-    if (now - this.lastNormal < cooldown[level] || now - this.lastEmergency < 8000) return;
+    if (!this.canSpeak(level, now)) return;
     const normal = fresh.find(event => event.kind === "combat_enter" && state.inCombat) ??
       fresh.find(event => event.kind === "wanted_change");
-    if (normal) this.lastNormal = now;
+    if (normal) this.recordNormal(now);
     return normal ?? fresh.find(event => event.kind === "vehicle_enter" && state.inVehicle);
   }
 }

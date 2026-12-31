@@ -77,6 +77,15 @@ export const GameEventSchema = z.object({
 
 export type GameEvent = z.infer<typeof GameEventSchema>;
 
+export const LandmarkIdSchema = z.enum(["landmark.afterlife", "landmark.viktor_clinic"]);
+export type LandmarkId = z.infer<typeof LandmarkIdSchema>;
+
+export const GuideSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  muted: z.array(LandmarkIdSchema).max(2).default([])
+});
+export type GuideSettings = z.infer<typeof GuideSettingsSchema>;
+
 export const PlayerTelemetrySchema = z.object({
   modSession: z.string().max(96).default(""),
   timestampMs: z.number().nonnegative().default(0),
