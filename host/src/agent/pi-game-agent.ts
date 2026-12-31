@@ -10,6 +10,7 @@ import {
   createAgentSession,
   type AgentSession
 } from "@earendil-works/pi-coding-agent";
+import { CYBERPUNK_CODEX } from "../codex/cyberpunk-codex.js";
 import { actionIntent } from "../decisions/action-intent.js";
 import { isBlackwallDiscussion, type OpenAiDecisionRouter } from "../decisions/openai-decisions.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
@@ -28,6 +29,8 @@ Your ONLY role is to inspect player telemetry, search the Night City codex, and 
 - Use dedicated tools for single actions: cp2077_give_item (including Phantom Liberty Blackwall gear: 军用科技「篇章」Mk.6, 厄瑞玻斯, 黑墙网关芯片), cp2077_blackwall_pulse (area Blackwall breach pulse that eliminates hostiles while sparing civilians), cp2077_spawn_vehicle, cp2077_modify_vital, cp2077_add_eddies, cp2077_set_wanted_level, cp2077_set_time_weather, cp2077_teleport, cp2077_quest_fact, cp2077_hud_cue.
 - Follow constraints literally. If a player protects civilians or forbids lethal force, honor that constraint throughout the other requested actions. Never use a lethal pulse for a nonlethal order. Read a condition before acting on it. Skip protected quest facts, but complete explicitly authorized independent steps. All money changes are handled separately by the host. Never add money via items or scripts. For nonlethal orders or a separate transfer, use capri.* helpers only.
 - For equipment use the exact Chinese name with cp2077_give_item. Do not invent item IDs. Use the codex to resolve ambiguous names. When multiple actions are requested ensure every step is accounted for.
+- Never extend a requested radius. Resolve hostile groups by area, faction, count and explicit exclusions. Generic group terms like 打手, 劫匪 or 喽啰 mean hostile members of that gang, including specialized shooters. Never filter a whole gang by a literal job title. Check a specific role using archetype when required, not an exact match on the display name. Never substitute an ambiguous or protected target.
+- If a request was only submitted (such as calling a car), explicitly say it is unconfirmed. Never claim arrival or a completed change without verification.
 - Before multi-step tactical, blackwall or Lua actions, use cp2077_read_skill with the corresponding built-in manual. Never retry a write whose outcome is unknown.
 - For composite, spatial, or custom tactical maneuvers (e.g. disabling nearby security cameras/turrets, activating time dilation, teleporting behind a hostile for a backstab, non-lethal system collapse/blinding/weapon-jamming, inspecting nearby enemies/civilians/devices, or chaining multi-step combat actions), call cp2077_lua_codemode with clean Lua 5.1 using capri.* helpers and return a summary table. If the Blackwall firewall or sandbox reports an error, immediately self-heal by rewriting the script per the recovery hint.
 - Return a single concise Chinese sentence describing ONLY the in-universe game-world outcome that actually occurred (e.g. "已撕开黑墙网关抹除周围追兵，并把军用科技『篇章』Mk.6 与厄瑞玻斯写入宿主背包。").
@@ -44,6 +47,15 @@ export interface PiGameAgentOptions {
 }
 
 type GameOutcome = Pick<ModActionResult, "ok" | "worldFact"> & { fallback?: string };
+
+// Pi plugin events cross an untyped boundary. Only use bounded game facts
+// from successful actions in the independent, persona-safe receipt.
+const ActionReceipt = z.object({
+  ok: z.boolean(), status: z.string().optional(), label: z.string().optional(),
+  stars: z.number().int().min(0).max(5).optional(),
+  healthPercent: z.number().min(1).max(100).optional(),
+  quantity: z.number().int().min(1).max(50).optional()
+});
 
 const actionLabels = new Map([
   ["cp2077_modify_vital", "生命体征"], ["cp2077_set_time_weather", "时间和天气"],
@@ -163,17 +175,43 @@ export class PiGameAgent {
     const world = this.options.bridge.telemetry.modSession;
     const receipts = new Set<string>();
     const failed = new Set<string>();
+    const submitted = new Set<string>();
     const unsubscribe = this.session.subscribe(event => {
       if (event.type === "tool_execution_start" && failed.delete(event.toolName)) this.retries++;
       if (event.type !== "tool_execution_end") return;
-      const rejected = event.isError || event.result?.details?.ok === false;
+      const details = ActionReceipt.safeParse(event.result?.details).data;
+      const rejected = event.isError || details?.ok === false || (actionLabels.has(event.toolName) && !details);
       if (this.options.traceTools) this.trace.push(event.toolName + (rejected ? ":failed" : ""));
       if (rejected) {
         failed.add(event.toolName);
         return;
       }
       const label = actionLabels.get(event.toolName);
-      if (label && event.result?.details?.ok === true) receipts.add(label);
+      if (label && details?.ok) {
+        // Retain the confirmed catalogue name even when the persona filter
+        // discards free text. A spoken model number can contain ASR errors.
+        const name = event.toolName === "cp2077_give_item" || event.toolName === "cp2077_spawn_vehicle"
+          ? CYBERPUNK_CODEX.find(entry => entry.nameZh === details.label)?.nameZh
+          : undefined;
+        const subject = name ? label + "「" + name + "」" : label;
+        if (details.status === "submitted") {
+          submitted.add(subject);
+          return;
+        }
+        if (details.status !== "verified") {
+          receipts.add("已收到" + subject + "回执");
+          return;
+        }
+        if (event.toolName === "cp2077_modify_vital" && details.healthPercent !== undefined) {
+          receipts.add("已确认生命值恢复至 " + Math.floor(details.healthPercent) + "%");
+          return;
+        }
+        if (event.toolName === "cp2077_set_wanted_level" && details.stars !== undefined) {
+          receipts.add(details.stars === 0 ? "已确认通缉清零，当前 0 星" : "已确认通缉调整为 " + details.stars + " 星");
+          return;
+        }
+        receipts.add("已确认" + subject + (details.quantity ? "入包 " + details.quantity + " 件" : ""));
+      }
     });
     try {
       await this.limits.run({
@@ -186,20 +224,23 @@ export class PiGameAgent {
     }
     if (this.session !== session) return { ok: false, worldFact: "会话已切换。" };
     const rawAssistantText = session.getLastAssistantText() ?? "";
-    const fallback = receipts.size ? "已收到关于" + [...receipts].join("、") + "的游戏回执，请核对现场效果。" : undefined;
-    if (transfer && !failed.size && rawAssistantText.trim() && receipts.size && isCurrent() &&
+    const pending = submitted.size ? [...submitted].join("、") + "的请求已发出，实际效果尚未确认。" : "";
+    const fallback = [...receipts].map(text => text + "。").join("") + pending || undefined;
+    // A confident paraphrase must never upgrade a submitted operation to verified.
+    const summary = pending && fallback ? fallback : rawAssistantText;
+    if (transfer && !failed.size && rawAssistantText.trim() && fallback && isCurrent() &&
         world && world === this.options.bridge.telemetry.modSession) {
       const result = await createCyberpunkGameTools(this.options.bridge)
         .find(tool => tool.name === "cp2077_add_eddies")!.invoke({ amount: transfer.delta });
-      return { ok: result.ok, worldFact: rawAssistantText + " " + result.worldFact,
-        fallback: (fallback ?? "") + (result.ok
+      return { ok: result.ok, worldFact: summary + " " + result.worldFact,
+        fallback: fallback + (result.ok
           ? `已${transfer.delta > 0 ? "转入" : "扣除"} ${Math.abs(transfer.delta)} 欧金。`
           : "转账未确认，请核对余额。") };
     }
     return {
       ok: !failed.size && Boolean(rawAssistantText.trim()) && !transfer,
       fallback: failed.size || transfer ? undefined : fallback,
-      worldFact: transfer ? "委托尚未确认，转账未执行。" : failed.size ? "部分操作未确认，请先检查当前状态。" : rawAssistantText || "还没有收到明确的行动结果。"
+      worldFact: transfer ? "委托尚未确认，转账未执行。" : failed.size ? "部分操作未确认，请先检查当前状态。" : summary || "还没有收到明确的行动结果。"
     };
   }
 
@@ -247,7 +288,13 @@ export class PiGameAgent {
     if (intent.kind === "cancel") return { ok: false, worldFact: "已经取消，没有执行操作。" };
     if (intent.kind === "clarify") return { ok: false, worldFact: "金额未确认。要加或扣多少欧金？" };
     if (intent.kind === "money") return tools.get("cp2077_add_eddies")!.invoke({ amount: intent.amount });
-    if (intent.kind === "balance" || intent.kind === "read") return tools.get("cp2077_get_player_state")!.invoke({});
+    if (intent.kind === "balance") {
+      const state = await this.options.bridge.pollInputs(false);
+      if (!state.telemetry.inGame) return { ok: false, worldFact: "没进夜之城，暂时查不到余额。" };
+      const price = /够不够|能买|买得起/.test(text) ? "价格未知，还不能判断够不够。" : "";
+      return { ok: true, worldFact: `当前余额正好是 ${state.telemetry.eddies} 欧金。${price}` };
+    }
+    if (intent.kind === "read") return tools.get("cp2077_get_player_state")!.invoke({});
 
     if (intent.kind !== "steps") {
       return { ok: false, worldFact: "没能确认这条指令，没有执行动作。请分开说清楚。" };

@@ -22,6 +22,7 @@ description: 黑墙协议（Blackwall Protocol）与摩羯（Capri）深层意�
 
 1. **先核对协议开关（当宿主提及可能锁闭时）**：调用 `cp2077_get_player_state` 查看 `protocolSwitches.allowBlackwall`；若为 `false`，**切勿调用 `cp2077_blackwall_pulse` 或 `capri.blackwall`**（避免触发拦截报错），直接改用 `capri.collapse` 非致命放倒敌群并以摩羯口吻说明黑墙在设置里被锁着。
 2. **工具选型**：
+   - 有距离、人数或身份限制时，先用 `capri.enemies(r)` 核对范围内存活敌人。“帮派打手、劫匪、喽啰”等泛称按敌对阵营筛选，包含同一帮派中分工不同的敌人。只有明确指定某个兵种时才结合 `archetype` 核验角色（如 Ninja、Sniper、Commander），不要用口述称呼逐字匹配显示名。仅对满足全部限制的实体用 `capri.blackwall(enemy)`。数量不符或身份不明时停止，禁止扩大范围或改打留活口的目标。
    - 单纯范围黑墙清场：直接调用 `cp2077_blackwall_pulse({ radiusMeters, triggerHudBreach: true })`（自动抹除半径内存活敌对目标、跳过全部平民并触发 `blackwall_breach` HUD）。
    - 黑墙清场 + 发装备/瘫安防/时停/折跃复合动作：在一次 `cp2077_lua_codemode` 中调用 `local purged = capri.blackwall(radius)`（返回抹除敌对人数 `number`；注意单目标调用 `capri.blackwall(enemy)` 也返回数字 `1` 而非 `true`，且目标被抹除后会自动从 `capri.npcs()` / `capri.enemies()` 存活列表中移除，无需重复复查尸体），再配合一次 `cp2077_hud_cue({ animation: "blackwall_breach", glitchLevel: 2.5 })`。
 3. **平民安全最高铁律（Civilian Zero-Harm Law）**：

@@ -37,6 +37,7 @@ flowchart TB
 | `host/test/cet-headless.test.ts` | L1 | `HeadlessCetSimulator` LuaJIT 2.1 启动、`LuaSandbox.cpp` 安全边界、Native Settings、遥测事件与 RED4 动作执行 |
 | `host/test/blackwall-lua-codemode.test.ts` | L0 / L1 | 黑墙词法防火墙全规则、黑墙不朽三件套、`cp2077_blackwall_pulse` 平民零误伤、`cp2077_lua_codemode` 复合连招与 50,000 步熔断 |
 | `host/test/skill-over-mcp.test.ts` | L1 / L2 | Profile B 原生 Skill Over MCP 全链路（`instructions` / `skill://` / `prompts/*` / `cp2077_read_skill`）、Profile A 对照隔离，以及 `HeadlessCetSimulator` 下 `allowBlackwall = false` 防绕过拦截与 `recoveryHint` 自愈 |
+| `host/test/audio-replay.test.ts` | L1 / L2 | 音频样本校验、字错率、静音与断流区分、PTT 松键后转写收束、重复委托和计费开关 |
 | `host/test/voice-replay.test.ts` | L1 / L2 | 语音转写意图、动态只读查询、非致命限制、欧金独立确认与回执过滤，使用本地模型桩和真实 LuaJIT |
 | `host/test/live-orchestrator-e2e.test.ts` | L2 | Fake GPT-Live WebSocket + Decisions HTTP + CET IPC 全双工语音编排端到端闭环 |
 
@@ -79,7 +80,33 @@ CAPRICORN_LIVE_SMOKE=1 npm run --silent benchmark:voice -- --live --magpie 2>voi
 CAPRICORN_LIVE_SMOKE=1 npm run --silent benchmark:voice -- --live --magpie --ids=S02,S18,H01
 ```
 
-在线回放按每批至多三场执行，游戏状态、HUD、回答或在线请求校验失败会令命令失败。S08 在请求前验证黑墙开关，预期由本地拒绝。区分 Pi 已选模型和实际推理时应结合令牌及网关用量记录，工具轨迹仅统计 Pi 调用。回放跳过 GPT-Live 音频会话，不衡量麦克风识别、实际听感或 Windows 实机表现。详见[本轮评测](l3-voice-evaluation.md)。
+在线回放按每批至多三场执行，游戏状态、HUD、回答或在线请求校验失败会令命令失败。S07、S08、S15 由禁止攻击平民、黑墙开关和宿主机权限保护在本地拒绝。记录为 `local-policy` 的拒绝必须没有 Decisions 请求和 Pi 工具调用，在线请求失败后走 `local-fallback` 仍判失败。区分 Pi 已选模型和实际推理时应结合令牌及网关用量记录，工具轨迹仅统计 Pi 调用。回放跳过 GPT-Live 音频会话，不衡量麦克风识别、实际听感或 Windows 实机表现。详见[本轮评测](l3-voice-evaluation.md)。
+
+### GPT-Live 音频端到端评测
+
+`benchmark:audio` 是单独的付费 L3 入口。用固定普通话合成录音回放上述 27 场，每场创建独立 Live 会话和 LuaJIT 世界。它经 CET 实际按键、麦克风帧入口、线上模型、游戏回执和 Relic DSP 获取播放前的音频。实机声卡、环境噪声、音色克隆和 Windows 版游戏仍需单独验证。结果与口径见[音频评测](l3-audio-evaluation.md)。
+
+在本地启动 Magpie 并确认按量计费供应商 `openai` 指向 `https://api.openai.com/v1`，端口为 3425。命名客户端为 `capricorn-audio-l3`。使用的 Magpie 版本将 WebSocket 路由固定为 Realtime，无法从其 HTTP 原生代理升级至 Live。下面的开发脚本通过 Go 的临时文件覆盖机制构建独立进程，沿用 Magpie 的供应商认证、脱敏和转发，只允许 `gpt-live-1.1` 访问官方 Live 路径。脚本校验受支持的传输源码版本，不修改 Magpie 源码或供应商配置，不需要复制密钥，也不随玩家版分发。
+
+```bash
+# 在仓库根目录的终端 A 启动，需要本地 Magpie 源码（15b22cb1）及其 Go 工具链
+CAPRICORN_LIVE_SMOKE=1 node scripts/magpie-live.mjs /path/to/magpie
+
+# 在终端 B 使用上一步打印的随机回环端口
+cd host
+export CAPRICORN_LIVE_SMOKE=1
+export CAPRICORN_MAGPIE_LIVE_PORT='替换为终端 A 输出的端口号'
+dir=../dist/l3-audio
+
+# 只在首次准备样本时付费生成 TTS，之后所有版本复用同一批 PCM
+npm run --silent benchmark:audio -- --live --magpie --dir="$dir" --prepare
+npm run --silent benchmark:audio -- --live --magpie --dir="$dir" --run=baseline
+npm run --silent benchmark:audio -- --live --magpie --dir="$dir" --run=retry --ids=S06,H03
+unset CAPRICORN_LIVE_SMOKE CAPRICORN_MAGPIE_LIVE_PORT
+# 结束时在终端 A 按 Ctrl+C，关闭回环入口并清理临时构建
+```
+
+准备和回放均支持 `--ids=S06,H03`。已有录音或同名结果目录会被拒绝，补录时只选缺少的场景。回放前校验全部选中场景的文案、时长、音频格式和 SHA-256。每批最多三场，逐场写入 JSON 轨迹与 WAV，汇总结果在 `<目录>/<轮次>/report.json`。任一场中断或未通过严格检查时返回非零状态，保留其余场次及失败分母。请将录音与原始轨迹保存在被忽略的 `dist/` 下。
 
 ### 战术预案试玩
 

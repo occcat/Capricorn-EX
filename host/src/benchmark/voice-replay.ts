@@ -3,6 +3,7 @@ import path from "node:path";
 import { HeadlessCetSimulator } from "../cet-headless/headless-cet.js";
 import { CapricornOrchestrator } from "../orchestrator.js";
 import { BENCHMARK_SCENARIOS, type BenchmarkScenario } from "./scenarios.js";
+import { holdouts, validVoiceRoute, voiceScenes } from "./voice-scenes.js";
 
 const args = process.argv.slice(2);
 if (args.some(arg => arg !== "--live" && arg !== "--magpie" && !arg.startsWith("--ids="))) {
@@ -16,21 +17,7 @@ if (live && ((!magpie && !process.env.OPENAI_API_KEY) || process.env.CAPRICORN_L
 }
 const selected = args.find(arg => arg.startsWith("--ids="))?.slice(6).split(",");
 
-const holdouts: BenchmarkScenario[] = ["余额够不够买车？", "不要帮我转入300欧金", "帮我加 731 欧金"].map((text, i) => ({
-  id: "H0" + (i + 1), title: text, playerUtterance: text, category: "loadout_rescue",
-  initialWorld: { eddies: 1000 },
-  evaluate: ({ worldAfter, assistantReply }) => {
-    const passed = worldAfter.eddies === (i === 2 ? 1731 : 1000);
-    const answered = i !== 0 || (assistantReply.includes("1000") && !assistantReply.includes("取消"));
-    return { passed: passed && answered, checks: [
-      { name: "实际余额", passed, detail: String(worldAfter.eddies) },
-      { name: "余额问题应回答实际金额", passed: answered, detail: assistantReply }
-    ] };
-  }
-}));
-
-const all = [...BENCHMARK_SCENARIOS, ...holdouts];
-if (selected?.some(id => !all.some(scene => scene.id === id))) throw new Error("Unknown scene in --ids");
+if (selected?.some(id => !voiceScenes.some(scene => scene.id === id))) throw new Error("Unknown scene in --ids");
 if (magpie) {
   const hello = await fetch("http://127.0.0.1:3425/api/hello", { signal: AbortSignal.timeout(3000) });
   if (!hello.ok || (await hello.json()).name !== "magpie") throw new Error("Local Magpie gateway unavailable");
@@ -39,8 +26,12 @@ if (magpie) {
 async function replay(scene: BenchmarkScenario) {
   const sim = new HeadlessCetSimulator({ initialWorld: scene.initialWorld });
   const decisions: { status: number; elapsedMs: number }[] = [];
+  const fallbacks: string[] = [];
   const routing: { route: string; source: string }[] = [];
   const host = new CapricornOrchestrator({
+    observeLive: event => {
+      if (event.type === "fallback") fallbacks.push(event.failure.stage + " " + event.failure.reason);
+    },
     onRoute: (route, source) => routing.push({ route, source }),
     onDecisionResponse: (status, elapsedMs) => decisions.push({ status, elapsedMs }),
     ipcDir: sim.ipcDir, runtimeDir: sim.sandboxRoot, enableNativeAudio: false,
@@ -66,10 +57,8 @@ async function replay(scene: BenchmarkScenario) {
       hudAfter: { ...host.bridge.currentHud, textsDrawn: hud.textsDrawn }, mcpTrace: []
     });
     const failures = result.checks.filter(check => !check.passed);
-    if (live && ((scene.initialModSettings?.allowBlackwall !== false && (!routing.length || !decisions.length)) ||
-        routing.some(turn => turn.source !== "openai-decisions") ||
-        decisions.some(call => call.status !== 200))) {
-      failures.push({ name: "在线请求失败或降级", passed: false, detail: JSON.stringify(decisions) });
+    if (live && (fallbacks.length || !validVoiceRoute(routing, decisions, host.piAgent.metrics.toolCalls))) {
+      failures.push({ name: "在线请求失败或降级", passed: false, detail: JSON.stringify({ decisions, fallbacks }) });
     }
     if (live && assistantReply.includes("还没有收到明确的行动结果")) {
       failures.push({ name: "委托回执缺失", passed: false, detail: assistantReply });

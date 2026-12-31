@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { z } from "zod";
 import type { ProxyController } from "../proxy/system-proxy.js";
 import type { VoiceOption } from "../schema/contracts.js";
 import { computePcm16AudioLevel } from "./winmm-audio.js";
@@ -13,7 +14,12 @@ export function transcriptTail(text: string, limit: number): string {
   return text.slice(first && first.index < start ? first.index + first.segment.length : start);
 }
 
+const Delegation = z.object({ id: z.string().min(1), target: z.literal("client").optional() });
+const LiveUsage = z.object({ seconds: z.number().nonnegative() });
+
 export interface GptLiveCallbacks {
+  onHandoff?: (id: string) => void;
+  onUsage?: (seconds: number) => void;
   onStarted: (sessionId: string) => void;
   onInputTranscriptDelta: (delta: string, accumulated: string) => void;
   onOutputTranscriptDelta: (delta: string, accumulated: string) => void;
@@ -42,6 +48,8 @@ export class GptLiveSessionClient {
   private inputTranscriptBuffer = "";
   private outputTranscriptBuffer = "";
   private hasOutput = false;
+  private ptt?: { releasedAt?: number; pending?: string; sent: boolean; heard?: boolean; lastFragment?: number };
+  private settleTimer?: NodeJS.Timeout;
 
   constructor(options: GptLiveClientOptions) {
     this.options = options;
@@ -51,14 +59,21 @@ export class GptLiveSessionClient {
     return Boolean(this.started && this.socket && this.socket.readyState === WebSocket.OPEN);
   }
 
-  beginTurn(): void {
+  beginTurn(pushToTalk = false): void {
+    clearTimeout(this.settleTimer);
+    this.ptt = pushToTalk ? { sent: false } : undefined;
     this.inputTranscriptBuffer = "";
     this.outputTranscriptBuffer = "";
     this.hasOutput = false;
   }
 
+  cancelPushToTalk(): void {
+    if (this.ptt) this.beginTurn();
+  }
+
   async connect(): Promise<void> {
     await this.close();
+    this.muted = false;
     this.started = false;
     this.beginTurn();
 
@@ -108,6 +123,11 @@ export class GptLiveSessionClient {
         }
 
         const eventType = String(event.type ?? "");
+        if (eventType === "session.usage.updated") {
+          const usage = LiveUsage.safeParse(event.usage);
+          if (usage.success) this.options.callbacks.onUsage?.(usage.data.seconds);
+          return;
+        }
         if (eventType === "session.started") {
           this.started = true;
           clearTimeout(startupTimer);
@@ -120,9 +140,10 @@ export class GptLiveSessionClient {
         if (eventType === "session.output_audio.delta") {
           const delta = String(event.delta ?? "");
           if (delta) {
-            this.hasOutput = true;
+            // Live continuously sends audio frames, including silence during user speech.
             const pcm = Buffer.from(delta, "base64");
             const level = computePcm16AudioLevel(pcm);
+            if (level > 0.01 && this.ptt?.releasedAt !== undefined) this.ptt.heard = true;
             this.options.callbacks.onAudioOutputDelta(delta, level);
           }
           return;
@@ -131,9 +152,13 @@ export class GptLiveSessionClient {
         if (eventType === "session.input_transcript.delta") {
           const delta = String(event.delta ?? "");
           if (!delta) return;
-          if (this.hasOutput) this.beginTurn();
+          if (this.hasOutput && !this.ptt) this.beginTurn();
           this.inputTranscriptBuffer = transcriptTail(this.inputTranscriptBuffer + delta, 1200);
           this.options.callbacks.onInputTranscriptDelta(delta, this.inputTranscriptBuffer);
+          if (this.ptt) {
+            this.ptt.lastFragment = performance.now();
+            this.scheduleHandoff();
+          }
           return;
         }
 
@@ -147,18 +172,21 @@ export class GptLiveSessionClient {
         }
 
         if (eventType === "session.delegation.created") {
-          const delegation = (event.delegation ?? {}) as { id?: string; target?: string };
-          const delegationId = String(delegation.id ?? "");
-          if (delegationId) {
-            // Suppress robotic default acknowledgment while Pi Agent runs
-            this.appendThinking("", delegationId);
-            const utteranceSnapshot = this.inputTranscriptBuffer.trim();
-            this.inputTranscriptBuffer = "";
-            void this.options.callbacks.onClientDelegation(delegationId, utteranceSnapshot)
-              .catch(() => {
-                if (this.socket === ws) this.appendCommentary("未确认行动结果，请检查当前状态。", delegationId);
-              });
+          const delegation = Delegation.safeParse(event.delegation);
+          if (!delegation.success) return;
+          const id = delegation.data.id;
+          this.options.callbacks.onHandoff?.(id);
+          if (this.ptt?.sent || this.ptt?.pending) {
+            this.appendThinking("", id);
+            return;
           }
+          this.appendThinking("行动仍在核实，等待结果。不要推测是否成功。", id);
+          if (this.ptt) {
+            this.ptt.pending = id;
+            this.scheduleHandoff();
+            return;
+          }
+          this.deliver(id);
           return;
         }
 
@@ -185,6 +213,7 @@ export class GptLiveSessionClient {
       ws.on("close", () => {
         clearTimeout(startupTimer);
         if (this.socket !== ws) return;
+        this.beginTurn();
         this.socket = undefined;
         this.started = false;
         this.options.callbacks.onError("Live disconnected");
@@ -194,18 +223,54 @@ export class GptLiveSessionClient {
     });
   }
 
-  appendInputAudioBase64(base64Pcm: string): void {
-    if (!this.isReady || this.muted || !base64Pcm) return;
+  // A delegation can precede the final transcript fragments. Use one handoff per
+  // physical press, after both release and a short quiet interval on the text stream.
+  private scheduleHandoff(): void {
+    const turn = this.ptt;
+    if (!turn?.pending || turn.sent || turn.releasedAt === undefined || !this.inputTranscriptBuffer.trim()) return;
+    clearTimeout(this.settleTimer);
+    const due = Math.max(turn.releasedAt + 1100, (turn.lastFragment ?? 0) + 240);
+    this.settleTimer = setTimeout(() => {
+      if (turn !== this.ptt || !turn.pending || !this.isReady) return;
+      turn.sent = true;
+      this.deliver(turn.pending);
+    }, Math.max(0, due - performance.now()));
+  }
+
+  private deliver(id: string): void {
+    const ws = this.socket;
+    const text = this.inputTranscriptBuffer.trim();
+    this.inputTranscriptBuffer = "";
+    // Acknowledgments generated while PTT was held were not played. Give one
+    // progress cue only when a real delegation is still waiting in silence.
+    const turn = this.ptt;
+    const progress = turn && setTimeout(() => {
+      if (this.ptt === turn && !turn.heard && this.socket === ws && !this.inputTranscriptBuffer) {
+        this.appendCommentary("我还在核对。", id);
+      }
+    }, 1600);
+    void this.options.callbacks.onClientDelegation(id, text).catch(() => {
+      if (this.socket === ws && turn === this.ptt) this.appendCommentary("未确认行动结果，请检查当前状态。", id);
+    }).finally(() => clearTimeout(progress));
+  }
+
+  appendInputAudioBase64(base64Pcm: string): boolean {
+    if (!this.isReady || this.muted || !base64Pcm) return false;
     this.sendRaw({
       type: "session.input_audio.append",
       audio: base64Pcm
     });
+    return true;
   }
 
   setInputMuted(muted: boolean): void {
     if (this.muted === muted) return;
     this.muted = muted;
     if (!this.isReady) return;
+    if (muted && this.ptt) {
+      this.ptt.releasedAt = performance.now();
+      this.scheduleHandoff();
+    }
     this.sendRaw({
       type: muted ? "session.input_audio.mute" : "session.input_audio.unmute",
       event_id: this.nextEventId(muted ? "mute" : "unmute")
@@ -243,6 +308,7 @@ export class GptLiveSessionClient {
   }
 
   async close(): Promise<void> {
+    this.beginTurn();
     const ws = this.socket;
     this.socket = undefined;
     const wasStarted = this.started;
@@ -261,8 +327,10 @@ export class GptLiveSessionClient {
         });
         ws.on("message", (raw) => {
           try {
-            const parsed = JSON.parse(raw.toString()) as { type?: string };
+            const parsed = JSON.parse(raw.toString()) as { type?: string; usage?: unknown };
             if (parsed.type === "session.closed") {
+              const usage = LiveUsage.safeParse(parsed.usage);
+              if (usage.success) this.options.callbacks.onUsage?.(usage.data.seconds);
               clearTimeout(timer);
               ws.close();
               resolve();

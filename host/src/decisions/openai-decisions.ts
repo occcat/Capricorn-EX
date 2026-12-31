@@ -13,7 +13,18 @@ export interface TurnDecision {
   source: "openai-decisions" | "local-fallback";
 }
 
+export type DecisionFailure = {
+  stage: "route" | "persona";
+  reason: "http" | "invalid-json" | "schema" | "missing-answer" | "refused" | "timeout" | "network";
+};
+
+function transportReason(error: unknown): DecisionFailure["reason"] {
+  if (error instanceof SyntaxError) return "invalid-json";
+  return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError") ? "timeout" : "network";
+}
+
 export interface DecisionsClientOptions {
+  onFallback?: (failure: DecisionFailure) => void;
   apiKey?: string;
   baseUrl?: string;
   model?: string;
@@ -100,6 +111,7 @@ export function localHeuristicDecision(
 
 export class OpenAiDecisionRouter {
   private revision = 0;
+  private readonly onFallback: DecisionsClientOptions["onFallback"];
   private readonly apiKey: string | undefined;
   private readonly baseUrl: string;
   private readonly model: string;
@@ -109,6 +121,7 @@ export class OpenAiDecisionRouter {
   private readonly allowBlackwall: () => boolean;
 
   constructor(options: DecisionsClientOptions = {}) {
+    this.onFallback = options.onFallback;
     this.apiKey = options.apiKey;
     this.baseUrl = (options.baseUrl ?? "https://api.openai.com").replace(/\/$/, "");
     this.model = options.model ?? "gpt-6-luna";
@@ -122,13 +135,17 @@ export class OpenAiDecisionRouter {
     this.revision += 1;
   }
 
-  async evaluateTurn(utterance: string, telemetry?: PlayerTelemetry): Promise<TurnDecision> {
+  async evaluateTurn(utterance: string, telemetry?: PlayerTelemetry, compoundRequest = false): Promise<TurnDecision> {
     const currentRevision = ++this.revision;
     const allowSwarm = this.allowSwarmEyes();
     const allowBw = this.allowBlackwall();
     const fallback = localHeuristicDecision(utterance, telemetry, allowSwarm, allowBw);
     if (!this.apiKey || !utterance.trim()) return fallback;
 
+    const unavailable = (reason: DecisionFailure["reason"]) => {
+      this.onFallback?.({ stage: "route", reason });
+      return fallback;
+    };
     const permittedAnimations = ANIMATION_STATES.filter((state) => {
       if (state === "swarm_eyes" && !allowSwarm) return false;
       if (state === "blackwall_breach" && !allowBw) return false;
@@ -149,6 +166,7 @@ export class OpenAiDecisionRouter {
               type: "input_text",
               text: JSON.stringify({
                 utterance: utterance.slice(0, 1500),
+                ...(compoundRequest ? { compoundRequest: true } : {}),
                 telemetry: telemetry
                   ? {
                       inCombat: telemetry.inCombat,
@@ -168,7 +186,7 @@ export class OpenAiDecisionRouter {
           type: "choice",
           name: "route",
           instructions:
-            "Select chat_only for conversation/banter; fast_action for a single immediate simple action (heal, eddies, clear wanted, summon default car, time/weather); pi_agent for Blackwall pulse/gear (Canto, Erebus, Blackwall Gateway), composite tactical Lua maneuvers (disable cameras/turrets, time dilation, teleport behind target, blind/short-circuit/non-lethal takedowns), multi-step equipment builds, codex lookups, teleports, or quest facts.",
+            "Select chat_only for conversation/banter; choose pi_agent for multiple independent actions, including multiple simple ones; fast_action only for a single immediate simple action (heal, eddies, clear wanted, summon default car, time/weather); pi_agent for Blackwall pulse/gear (Canto, Erebus, Blackwall Gateway), composite tactical Lua maneuvers (disable cameras/turrets, time dilation, teleport behind target, blind/short-circuit/non-lethal takedowns), multi-step equipment builds, codex lookups, teleports, or quest facts. A compoundRequest is a candidate for pi_agent. Mixed requests containing protected quest nodes and independent permitted changes still require pi_agent to separate the steps. The game checks permission separately.",
           choices: ["chat_only", "fast_action", "pi_agent"].map(value => ({ value }))
         },
         {
@@ -203,17 +221,22 @@ export class OpenAiDecisionRouter {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.timeoutMs)
       });
-      if (currentRevision !== this.revision || !response.ok) return fallback;
+      if (currentRevision !== this.revision) return fallback;
+      if (!response.ok) return unavailable("http");
 
       const parsed = DecisionsApiResponseSchema.safeParse(await response.json());
-      if (!parsed.success || currentRevision !== this.revision) return fallback;
+      if (currentRevision !== this.revision) return fallback;
+      if (!parsed.success) return unavailable("schema");
 
       const byName = new Map(parsed.data.answers.map((item) => [item.name, item]));
       const routeChoice = byName.get("route")?.choice;
       const animChoice = byName.get("animation")?.choice;
       const glitchScore = byName.get("glitch_level")?.score;
       const memChoice = byName.get("memory_category")?.choice;
-      if (routeChoice !== "chat_only" && routeChoice !== "fast_action" && routeChoice !== "pi_agent") return fallback;
+      if (byName.get("route")?.type === "refusal") return unavailable("refused");
+      if (routeChoice !== "chat_only" && routeChoice !== "fast_action" && routeChoice !== "pi_agent") {
+        return unavailable("missing-answer");
+      }
 
       const validAnim: AnimationState = permittedAnimations.includes(animChoice as AnimationState)
         ? (animChoice as AnimationState)
@@ -233,14 +256,18 @@ export class OpenAiDecisionRouter {
         memoryCategory: validMem,
         source: "openai-decisions"
       };
-    } catch {
-      return fallback;
+    } catch (error) {
+      return unavailable(transportReason(error));
     }
   }
 
   async isolateWorldOutcome(rawOutcome: string, fallbackFact: string): Promise<string> {
     const local = sanitizeToWorldFact(rawOutcome, fallbackFact);
     if (!this.apiKey) return local.cleanFact;
+    const unavailable = (reason: DecisionFailure["reason"]) => {
+      this.onFallback?.({ stage: "persona", reason });
+      return local.cleanFact;
+    };
 
     try {
       const response = await this.fetchFn(`${this.baseUrl}/v1/decisions`, {
@@ -262,13 +289,16 @@ export class OpenAiDecisionRouter {
         }),
         signal: AbortSignal.timeout(this.timeoutMs)
       });
-      if (!response.ok) return local.cleanFact;
+      if (!response.ok) return unavailable("http");
       const parsed = DecisionsApiResponseSchema.safeParse(await response.json());
-      const leakProb = parsed.success ? parsed.data.answers[0]?.probability ?? 0 : 0;
-      if (leakProb >= 0.5 || containsPersonaLeak(local.cleanFact)) return fallbackFact;
+      if (!parsed.success) return unavailable("schema");
+      const predicate = parsed.data.answers.find(answer => answer.name === "persona_leak");
+      if (predicate?.type === "refusal") return unavailable("refused");
+      if (predicate?.probability === undefined) return unavailable("missing-answer");
+      if (predicate.probability >= 0.5 || containsPersonaLeak(local.cleanFact)) return fallbackFact;
       return local.cleanFact;
-    } catch {
-      return local.cleanFact;
+    } catch (error) {
+      return unavailable(transportReason(error));
     }
   }
 }

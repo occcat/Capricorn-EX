@@ -61,7 +61,7 @@ export interface GameToolDescriptor {
 const LUA_CODEMODE_DESCRIPTION = [
   "Execute a sandboxed Lua 5.1 / LuaJIT tactical script inside Cyber Engine Tweaks for composite, spatial, or multi-step Cyberpunk 2077 actions, returning structured results via `return { ... }`.",
   "Core `capri.*` helpers:",
-  "- Spatial & perception: `capri.player()`, `capri.pos()`, `capri.distance(a, b?)`, `capri.lookAt()`, `capri.npcs(r?)`, `capri.enemies(r?)`, `capri.civilians(r?)`, `capri.devices(r?)`",
+  "- Spatial & perception: `capri.player()`, `capri.pos()`, `capri.distance(a, b?)`, `capri.lookAt()` (the aimed entity itself, pass it directly to `capri.teleportBehind`; if nil, skip the move without substituting another target), `capri.npcs(r?)`, `capri.enemies(r?)`, `capri.civilians(r?)`, `capri.devices(r?)`",
   "- Blackwall & quickhacks: `capri.blackwall(rOrTarget?)` (hostiles only, protects civilians), `capri.disableDevices(r?, kind?)` (e.g. 'camera'/'turret'), `capri.collapse(target)`, `capri.blind(target)`, `capri.jamWeapon(target)`, `capri.cyberMalfunction(target)`, `capri.electrocute(target)`, `capri.burn(target)`, `capri.applyEffect(target, effectId)`, `capri.setEnemyHpPercent(target, pct)`",
   "- Mobility & time: `capri.setTimeDilation(ratio, reason?)`, `capri.clearTimeDilation(reason?)`, `capri.teleportBehind(target, dist?)`, `capri.teleport(x, y, z, yawDeg?)`",
   "- State & queries: `capri.heal(pct?, restoreStamina?)`, `capri.giveItem(itemId, qty?)`, `capri.addEddies(amount)`, `capri.spawnVehicle(vehicleId?)`, `capri.setWanted(stars)`, `capri.setTime(h, m?)`, `capri.setWeather(id)`, `capri.getTweak(key)`, `capri.getFact(key)`, `capri.setFact(key, val)` (only allowlisted facts), `capri.log(...)`",
@@ -218,7 +218,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
           { itemId: resolved.id, label: resolved.nameZh, quantity },
           `已把 ${quantity} 件「${resolved.nameZh}」塞进宿主的背包储物格。`
         );
-        return { ok: res.ok, worldFact: res.worldFact, details: { label: resolved.nameZh, quantity } };
+        return { ok: res.ok, worldFact: res.worldFact, details: { label: resolved.nameZh, quantity, status: res.status } };
       }
     },
     {
@@ -241,7 +241,11 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
           { vehicleId: resolved.id, label: resolved.nameZh },
           `已劫持自动驾驶信标，将「${resolved.nameZh}」召唤到宿主身旁。`
         );
-        return { ok: res.ok, worldFact: res.worldFact, details: { label: resolved.nameZh } };
+        return {
+          ok: res.ok,
+          worldFact: res.status === "submitted" ? res.worldFact + "还没确认车到场。" : res.worldFact,
+          details: { label: resolved.nameZh, status: res.status }
+        };
       }
     },
     {
@@ -260,7 +264,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
           { healthPercent, restoreStamina },
           `已激活生物监测仪肾上腺素脉冲，将宿主生命体征拉回 ${healthPercent}%。`
         );
-        return { ok: res.ok, worldFact: res.worldFact, details: { healthPercent, restoreStamina } };
+        return { ok: res.ok, worldFact: res.worldFact, details: { healthPercent, restoreStamina, status: res.status } };
       }
     },
     {
@@ -304,7 +308,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
             ? "已潜入 NCPD 调度子网，将宿主的通缉记录彻底抹除。"
             : `已在 NCPD 调度网伪造警情，把宿主的通缉等级拉到了 ${stars} 星。`
         );
-        return { ok: res.ok, worldFact: res.worldFact, details: { stars } };
+        return { ok: res.ok, worldFact: res.worldFact, details: { stars, status: res.status } };
       }
     },
     {
@@ -328,7 +332,11 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
           },
           `已同步夜之城环境感知${hour !== undefined ? `，时间调至 ${Math.floor(hour)}:00` : ""}${weatherHit ? `，天象切换为「${weatherHit.nameZh}」` : ""}。`
         );
-        return { ok: res.ok, worldFact: res.worldFact, details: { hour, weather: weatherHit?.nameZh } };
+        return {
+          ok: res.ok,
+          worldFact: res.status === "submitted" ? res.worldFact + "还没确认环境切换生效。" : res.worldFact,
+          details: { hour, weather: weatherHit?.nameZh, status: res.status }
+        };
       }
     },
     {
@@ -353,7 +361,11 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
           { label: landmark.nameZh, ...landmark.coords },
           `已触发空间折跃，把宿主送到了「${landmark.nameZh}」。`
         );
-        return { ok: res.ok, worldFact: res.worldFact, details: { destination: landmark.nameZh } };
+        return {
+          ok: res.ok,
+          worldFact: res.status === "submitted" ? res.worldFact + "还没确认抵达。" : res.worldFact,
+          details: { destination: landmark.nameZh, status: res.status }
+        };
       }
     },
     {

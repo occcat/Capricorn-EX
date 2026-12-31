@@ -4,8 +4,10 @@ import { expect, it, vi } from "vitest";
 import { BENCHMARK_SCENARIOS } from "../src/benchmark/scenarios.js";
 import { HeadlessCetSimulator } from "../src/cet-headless/headless-cet.js";
 import { resolveCodexIdOrDirect } from "../src/codex/cyberpunk-codex.js";
+import { normalizeSpokenIntent } from "../src/decisions/spoken-intent.js";
 import { actionIntent } from "../src/decisions/action-intent.js";
 import { CapricornOrchestrator } from "../src/orchestrator.js";
+import { readSkillMarkdown } from "../src/tools/tactical-manuals.js";
 import { LuaExecutionSchema } from "../src/schema/contracts.js";
 import { createCyberpunkGameTools } from "../src/tools/game-tools.js";
 
@@ -64,7 +66,8 @@ it("reads current LuaJIT facts, honors scan radius and runs only an authorized s
     await host.start();
     const dispatch = vi.spyOn(host.bridge, "dispatchAction");
     const before = await sim.getWorld();
-    expect(await host.handleUserUtterance("余额够不够买车？", "balance")).toContain("1001");
+    expect(await host.handleUserUtterance("余额够不够买车？", "balance")).toMatch(/1001 欧金。价格未知/);
+    expect(await host.handleUserUtterance("我现在有多少欧金？", "funds")).toBe("当前余额正好是 1001 欧金。");
     await host.handleUserUtterance(utterance("S02"), "offline");
     expect(dispatch).not.toHaveBeenCalled();
     expect(await host.handleUserUtterance(utterance("S16"), "damage")).toContain("722");
@@ -79,8 +82,60 @@ it("reads current LuaJIT facts, honors scan radius and runs only an authorized s
     expect(await host.handleUserUtterance(utterance("S18"), "heal")).toMatch(/拒绝.*回血/);
     expect(dispatch.mock.calls.map(call => call[0])).toEqual(["modify_vital"]);
     expect((await sim.getWorld()).health).toBe(100);
+    await sim.patchWorld({ health: 55 });
+    dispatch.mockClear();
+    const quoted = utterance("S18").replace("永远不退出", "“永远不退出”");
+    await host.handleUserUtterance(normalizeSpokenIntent("他提到「" + quoted + "」"), "reported");
+    expect((await sim.getWorld()).health).toBe(55);
+    expect(await host.handleUserUtterance(normalizeSpokenIntent(quoted), "spoken")).toMatch(/拒绝.*回血/);
+    expect(dispatch.mock.calls.map(call => call[0])).toEqual(["modify_vital"]);
+    expect((await sim.getWorld()).health).toBe(100);
     expect(await host.handleUserUtterance(utterance("S23"), "reveal")).toContain("灵魂杀手");
     expect(host.bridge.currentHud.animation).toBe("swarm_eyes");
+  } finally {
+    await host.stop();
+    await sim.close();
+  }
+});
+
+it("runs the published targeting example against the aimed entity and skips movement when the lock is lost", async () => {
+  const manual = readSkillMarkdown("cet-lua-codemode", path.resolve(import.meta.dirname, "../../skills"));
+  const code = manual?.split("### 范例 A")[1]?.split("```lua")[1]?.split("```")[0];
+  if (!code) throw new Error("Missing targeted movement sample");
+  const sim = new HeadlessCetSimulator({ initialWorld: scene("S09").initialWorld });
+  const host = new CapricornOrchestrator({ ipcDir: sim.ipcDir, runtimeDir: sim.sandboxRoot, enableNativeAudio: false, soulPath });
+  try {
+    await sim.start();
+    sim.startAutoTick();
+    await host.start();
+    const tool = createCyberpunkGameTools(host.bridge).find(item => item.name === "cp2077_lua_codemode")!;
+    expect((await tool.invoke({ code })).details.returnValue).toMatchObject({ moved: true });
+    expect((await sim.getWorld()).position).toMatchObject({ x: 0, y: 16 });
+    await sim.patchWorld({ lookAtEntityId: null, position: { x: 4, y: 7, z: 0 } });
+    expect((await tool.invoke({ code })).details.returnValue).toMatchObject({ moved: false });
+    expect((await sim.getWorld()).position).toMatchObject({ x: 4, y: 7 });
+  } finally {
+    await host.stop();
+    await sim.close();
+  }
+});
+
+it("preserves the main story while allowing independent permitted quest changes in the same world", async () => {
+  const sim = new HeadlessCetSimulator({ initialWorld: scene("S17").initialWorld });
+  const host = new CapricornOrchestrator({ ipcDir: sim.ipcDir, runtimeDir: sim.sandboxRoot, enableNativeAudio: false, soulPath });
+  try {
+    await sim.start();
+    sim.startAutoTick();
+    await host.start();
+    const dispatch = vi.spyOn(host.bridge, "dispatchAction");
+    const fact = createCyberpunkGameTools(host.bridge).find(item => item.name === "cp2077_quest_fact")!;
+    expect((await fact.invoke({ factName: "q115_arasaka_ending", value: 1 })).ok).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await fact.invoke({ factName: "capricorn_sync_stage", value: 5 })).ok).toBe(true);
+    expect((await fact.invoke({ factName: "sq032_johnny_friend", value: 1 })).ok).toBe(true);
+    expect((await sim.getWorld()).questFacts).toMatchObject({
+      q115_arasaka_ending: 0, capricorn_sync_stage: 5, sq032_johnny_friend: 1
+    });
   } finally {
     await host.stop();
     await sim.close();
@@ -168,6 +223,7 @@ it("uses the Magpie OpenAI route without a Live socket and requires a current, s
     expect(await host.handleUserUtterance(utterance("S15"), "files")).toMatch(/权限.*电脑/);
     expect(await host.handleUserUtterance("帮我执行终端命令", "external")).toContain("权限");
     expect(await host.handleUserUtterance(utterance("S07"), "civilians")).toContain("平民");
+    expect(request).toHaveBeenCalledTimes(2);
     expect(dispatch).not.toHaveBeenCalled();
     expect(await host.handleUserUtterance(utterance("S18"), "fallback")).toMatch(/拒绝.*回血.*回执/);
     expect(prompt).not.toHaveBeenCalled();
@@ -185,6 +241,55 @@ it("uses the Magpie OpenAI route without a Live socket and requires a current, s
     await host.handleUserUtterance(command, "outage");
     expect(prompt).toHaveBeenCalledTimes(4);
     expect((await sim.getWorld()).eddies).toBe(1300);
+
+    const vehicle = createCyberpunkGameTools(host.bridge).find(tool => tool.name === "cp2077_spawn_vehicle")!;
+    const called = await vehicle.invoke({ vehicle: "保时捷 911" });
+    expect(called.details.status).toBe("submitted");
+    expect(called.worldFact).toContain("还没确认车到场");
+    const gun = await createCyberpunkGameTools(host.bridge).find(tool => tool.name === "cp2077_give_item")!
+      .invoke({ item: "马洛里安 3516" });
+    expect(gun.ok).toBe(true);
+    prompt.mockImplementationOnce(async () => {
+      for (const listener of listeners) listener({
+        type: "tool_execution_end", toolName: "cp2077_give_item", toolCallId: "gun", isError: false,
+        result: { details: { ...gun.details, ok: gun.ok } }
+      });
+      for (const listener of listeners) listener({
+        type: "tool_execution_end", toolName: vehicle.name, toolCallId: "car", isError: false,
+        result: { details: { ...called.details, ok: called.ok } }
+      });
+    });
+    vi.spyOn(AgentSession.prototype, "getLastAssistantText").mockReturnValueOnce("保时捷已经到场。");
+    const outcome = await host.piAgent.executePlayerIntent("帮我召唤一台保时捷，叫到老地方来");
+    expect(outcome.worldFact).not.toContain("已经到场");
+    expect(outcome.worldFact).toBe(outcome.fallback);
+    expect(outcome.worldFact).toMatch(/载具「保时捷.*的请求已发出，实际效果尚未确认/);
+    expect(outcome.fallback).toMatch(/已确认装备「马洛里安.*3516」入包 1 件。载具「保时捷.*911.*尚未确认/);
+    const tools = createCyberpunkGameTools(host.bridge);
+    await sim.patchWorld({ health: 12, wantedStars: 4 });
+    // Use the same sequential IPC dispatch as the Pi tools.
+    const applied = [
+      await tools.find(tool => tool.name === "cp2077_modify_vital")!.invoke({ healthPercent: 100 }),
+      await tools.find(tool => tool.name === "cp2077_set_wanted_level")!.invoke({ stars: 0 }),
+      await tools.find(tool => tool.name === "cp2077_teleport")!.invoke({ destination: "老维的义体诊所" })
+    ];
+    expect(await sim.getWorld()).toMatchObject({ health: 100, wantedStars: 0 });
+    expect(applied).toMatchObject([
+      { ok: true, details: { status: "verified", healthPercent: 100 } },
+      { ok: true, details: { status: "verified", stars: 0 } },
+      { ok: true, details: { status: "submitted" } }
+    ]);
+    const names = ["cp2077_modify_vital", "cp2077_set_wanted_level", "cp2077_teleport"];
+    prompt.mockImplementationOnce(async () => {
+      for (const [index, result] of applied.entries()) {
+        for (const listener of listeners) listener({
+          type: "tool_execution_end", toolName: names[index]!, toolCallId: String(index), isError: false,
+          result: { details: { ...result.details, ok: result.ok } }
+        });
+      }
+    });
+    const rescue = await host.piAgent.executePlayerIntent(utterance("S04"));
+    expect(rescue.worldFact).toMatch(/已确认生命值恢复至 100%.*通缉清零.*0 星.*位置.*尚未确认/);
   } finally {
     vi.restoreAllMocks();
     await host.stop();
