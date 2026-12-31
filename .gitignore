@@ -19,6 +19,7 @@ dist/
 mod/ipc/*.json
 mod/ipc/*.tmp
 mod/ipc/*.lock
+mod/ipc/world-epoch
 mod/data/settings.json
 mod/db.sqlite3
 mod/*.log

@@ -123,7 +123,7 @@ function M.pollAndExecute(actionExecutor, enabled)
             if enabled and M.attached and M.modSession ~= "" and cmd.modSession == M.modSession
                 and type(cmd.commandId) == "string" and type(cmd.hostSession) == "string"
                 and type(cmd.expiresAtMs) == "number" and now < cmd.expiresAtMs then
-                ok, outcome = pcall(actionExecutor, cmd.action, cmd.args or {})
+                ok, outcome = pcall(actionExecutor, cmd.action, cmd.args or {}, cmd)
             end
             M.lastSeqHandled = cmd.seq
             executedAny = true

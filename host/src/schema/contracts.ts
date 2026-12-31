@@ -120,7 +120,8 @@ export const GAME_ACTION_NAMES = [
   "get_quest_fact",
   "hud_effect",
   "blackwall_pulse",
-  "lua_exec"
+  "lua_exec",
+  "tactical_preset"
 ] as const;
 
 export type GameActionName = (typeof GAME_ACTION_NAMES)[number];
@@ -131,12 +132,17 @@ const CommandIdentity = z.object({
   commandId: z.string().uuid()
 });
 
+export const TacticalPresetSchema = z.object({
+  preset: z.enum(["scout", "escape"]),
+  previewId: z.string().uuid().optional()
+}).strict();
+
 export const GameCommandSchema = CommandIdentity.extend({
   expiresAtMs: z.number().int().positive(),
   seq: z.number().int().positive(),
   action: z.enum(GAME_ACTION_NAMES),
   args: z.record(z.string(), z.unknown()).default({})
-});
+}).refine(command => command.action !== "tactical_preset" || TacticalPresetSchema.safeParse(command.args).success);
 
 export type GameCommand = z.infer<typeof GameCommandSchema>;
 

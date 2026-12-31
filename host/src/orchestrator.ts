@@ -58,6 +58,7 @@ export class CapricornOrchestrator {
   private failures = 0;
   private readonly delegations = new Set<string>();
   private controlPoll: Promise<void> | undefined;
+  private preview?: { preset: "scout" | "escape"; id: string; world: string; expires: number; blackwall: boolean };
   private pttDown = false;
   private motionUntilMs = 0;
   private captionsUntilMs = 0;
@@ -287,6 +288,10 @@ export class CapricornOrchestrator {
     if (voiceChanged) {
       this.voiceCloner.resetStream(settings.voice);
     }
+    if (this.preview && (enabledChanged || cleared || !settings.enableLuaCodeMode ||
+        this.preview.blackwall !== settings.allowBlackwall || this.preview.world !== polled.telemetry.modSession)) {
+      this.preview = undefined;
+    }
     if (enabledChanged || cleared) {
       this.turn += 1;
       this.interruptPlayback();
@@ -329,6 +334,8 @@ export class CapricornOrchestrator {
     const cancelled: TurnReceipt = { result: "failed", reply: "" };
     if (!this.bridge.settings.enabled || !this.running) return cancelled;
     const turn = ++this.turn;
+    const prior = this.preview;
+    this.preview = undefined;
     if (delegationId === null) {
       this.liveClient?.beginTurn();
       this.interruptPlayback();
@@ -338,6 +345,31 @@ export class CapricornOrchestrator {
       animation: "thinking", glitchLevel: 0, audioLevel: 0, speaker: "player",
       captionPrimary: "", captionSecondary: transcriptTail(utterance, 180)
     }, 4000);
+    if (turn !== this.turn) return cancelled;
+    const command = utterance.trim().replace(/[。！!]+$/, "");
+    if (/预案|潜入侦察|非致命脱身/.test(command)) {
+      if (command === "取消预案") return this.presentLocal({ ok: true, reply: "预案已取消。" }, delegationId);
+      const preview = command.match(/^(?:预览)?(潜入侦察|非致命脱身)(?:预案)?$/)?.[1];
+      const confirm = command === "确认预案";
+      const preset = preview ? (preview === "潜入侦察" ? "scout" : "escape") : confirm ? prior?.preset : undefined;
+      const state = await this.bridge.pollInputs(false);
+      if (turn !== this.turn) return cancelled;
+      if (!state.settings.enableLuaCodeMode) {
+        return this.presentLocal({ ok: false, reply: "战术沙箱已关闭，预案不可用。" }, delegationId);
+      }
+      if (!preset || (confirm && (!prior || Date.now() >= prior.expires || state.telemetry.modSession !== prior.world ||
+          state.settings.allowBlackwall !== prior.blackwall))) {
+        return this.presentLocal({ ok: false, reply: "没有有效预案，请重新预览「潜入侦察」或「非致命脱身」。" }, delegationId);
+      }
+      const expires = Date.now() + 15_000;
+      const outcome = await this.bridge.dispatchAction("tactical_preset",
+        { preset, ...(confirm ? { previewId: prior?.id } : {}) }, "");
+      if (turn !== this.turn) return cancelled;
+      if (preview && outcome.ok && outcome.commandId && outcome.modSession) {
+        this.preview = { preset, id: outcome.commandId, expires, world: outcome.modSession, blackwall: state.settings.allowBlackwall };
+      }
+      return this.presentLocal({ ok: outcome.ok, reply: outcome.worldFact }, delegationId);
+    }
     const local = await this.memoryStore.managePreference(utterance);
     if (local) {
       if (local.refresh) {
@@ -418,6 +450,7 @@ export class CapricornOrchestrator {
 
   async stop(): Promise<void> {
     this.running = false;
+    this.preview = undefined;
     if (this.micTimer) clearInterval(this.micTimer);
     this.retryAt = Number.POSITIVE_INFINITY;
     if (this.pollTimer) {

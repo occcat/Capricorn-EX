@@ -380,6 +380,66 @@ describe("Host and Studio feedback over real CET files", () => {
     return { ...h, orchestrator, submit, draft };
   }
 
+  const camera = {
+    entityId: 8201, name: "安防", kind: "SurveillanceCamera", active: true, jammed: false,
+    position: { x: 1, y: 2, z: 3 }
+  };
+  const guard = {
+    entityId: 8101, name: "守卫", archetype: "Guard", isHostile: true, isDead: false, healthPercent: 100,
+    maxHealth: 100, position: { x: 2, y: 1, z: 0 }, forward: { x: 0, y: 1, z: 0 }, statusEffects: []
+  };
+  const presetWorld = {
+    position: { x: 0, y: 0, z: 0 },
+    npcs: [guard, { ...guard, entityId: 8102, isHostile: false, position: { x: 22, y: 0, z: 0 } }],
+    devices: [camera, { ...camera, entityId: 8202, kind: "SecurityTurret" }]
+  };
+
+  it("previews a fixed plan in the HUD, consumes consent once and affects just the approved targets", async () => {
+    const h = await localStudio();
+    await h.sim.patchWorld(presetWorld);
+    await h.submit("潜入侦察");
+    expect((await h.snapshot()).hud.captionPrimary).toContain("关闭摄像头 ×1");
+    expect((await h.sim.getWorld()).devices[0]?.active).toBe(true);
+    await h.submit("确认预案");
+    expect((await h.sim.getWorld()).devices.map(d => d.active)).toEqual([false, true]);
+    const say = (text: string) => h.orchestrator.handleUserUtterance(text, "voice");
+    expect(await say("确认预案")).toContain("没有有效预案");
+    expect(await say("非致命脱身")).toContain("干扰敌人武器 ×1");
+    expect(await say("确认预案")).toContain("已请求");
+    const world = await h.sim.getWorld();
+    expect(world.npcs[0]?.statusEffects).toEqual(["BaseStatusEffect.Blind", "BaseStatusEffect.WeaponMalfunction"]);
+    expect(world.npcs[0]?.isDead).toBe(false);
+    expect(world.npcs[1]?.statusEffects).toEqual([]);
+  });
+
+  it("rejects cancellation, changed identities, civilians, expiry and disabled protocols before mutation", async () => {
+    const h = await localStudio();
+    await h.sim.patchWorld(presetWorld);
+    const say = (text: string) => h.orchestrator.handleUserUtterance(text, null);
+    const plan = async () => expect(await say("潜入侦察")).toContain("确认预案");
+    await plan();
+    await say("取消预案");
+    expect(await say("确认预案")).toContain("没有有效");
+    await plan();
+    await h.sim.patchWorld({ devices: [{ ...camera, entityId: 9000 }] });
+    expect(await say("确认预案")).toContain("目标已变");
+    await plan();
+    await h.sim.patchWorld({ npcs: [guard, { ...guard, entityId: 8103, isHostile: false }] });
+    expect(await say("确认预案")).toContain("非敌对");
+    expect(await say("非致命脱身")).toContain("非敌对");
+    await h.sim.patchWorld({ npcs: [guard] });
+    await plan();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16_000);
+    expect(await say("确认预案")).toContain("没有有效");
+    clock.mockRestore();
+    await plan();
+    await h.sim.evalModChunk('require("modules/config").values.enableLuaCodeMode = false');
+    expect(await say("确认预案")).toMatch(/关闭|无效|没有有效/);
+    const world = await h.sim.getWorld();
+    expect(world.devices[0]?.active).toBe(true);
+    expect(world.npcs[0]?.statusEffects).toEqual([]);
+  });
+
   it("retains a local-only chat draft when no Live session can accept it", async () => {
     const h = await localStudio();
     await h.submit("记住我喜欢雨夜");
