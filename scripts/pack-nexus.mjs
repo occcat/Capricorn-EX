@@ -44,6 +44,9 @@ cpSync(path.join(repoRoot, "LICENSE"), path.join(hostStageRoot, "LICENSE"));
 cpSync(path.join(repoRoot, ".env.example"), path.join(hostStageRoot, ".env.example"));
 if (existsSync(path.join(repoRoot, "README.md"))) {
   cpSync(path.join(repoRoot, "README.md"), path.join(hostStageRoot, "README.md"));
+  for (const asset of ["portrait-hud.md", "assets/banner.svg", "assets/portrait-hud.png", "assets/studio-portrait.png"]) {
+    cpSync(path.join(repoRoot, "docs", asset), path.join(hostStageRoot, "docs", asset));
+  }
 }
 if (existsSync(path.join(repoRoot, "skills"))) {
   cpSync(path.join(repoRoot, "skills"), path.join(hostStageRoot, "skills"), { recursive: true });
