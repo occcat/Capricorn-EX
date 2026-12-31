@@ -343,17 +343,20 @@ it("speaks only a recognized weapon name and never leaves a dangling label after
   });
 });
 
-it("allows one named weapon once, blocks scripted and duplicate grants, and respects an explicit pair", async () => {
+it.each([
+  "一把 “和鸽子” 的武士刀,尽忠丸",
+  "一把和鸽子的武士刀劲中丸"
+])("blocks scripted and duplicate grants for %s and respects an explicit pair", async blade => {
   const scene = BENCHMARK_SCENARIOS.find(s => s.id === "S24")!;
   const initialWorld = { ...scene.initialWorld, gameHour: 2, weather: "24h_weather_toxic_rain", wantedStars: 0 };
   await withScriptedPi(initialWorld, async (host, sim, plan) => {
     const worldBefore = await sim.getWorld();
+    const order = normalizeSpokenIntent("摩羯,帮我把夜之城时间拨到凌晨两点,天象切成酸雨,往我包里塞" + blade + ",顺手把身上的三星通缉清零");
     plan.code = "capri.giveItem('Items.Preset_Katana_Saburo', 1); return true";
-    expect((await host.piAgent.executePlayerIntent(scene.playerUtterance)).ok).toBe(false);
+    expect((await host.piAgent.executePlayerIntent(order)).ok).toBe(false);
     plan.code = "";
     plan.items.push({ item: "武士刀" }, { item: "尽忠丸", quantity: 2 }, { item: "尽忠丸" }, { item: "尽忠丸" });
-    const quoted = "摩羯,帮我把夜之城时间拨到凌晨两点,天象切成酸雨,往我包里塞一把 “和鸽子” 的武士刀,尽忠丸,顺手把身上的三星通缉清零";
-    await host.piAgent.executePlayerIntent(normalizeSpokenIntent(quoted));
+    await host.piAgent.executePlayerIntent(order);
     const worldAfter = await sim.getWorld();
     const context = { worldBefore, worldAfter, mcpTrace: [], hudAfter: { ...host.bridge.currentHud, textsDrawn: [] },
       assistantReply: "已确认尽忠丸入包一件。" };

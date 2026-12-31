@@ -331,6 +331,11 @@ it("resolves equipment names only in context and keeps distinct items separate",
   expect(normalizeSpokenIntent("两把武士刀，尽忠丸和觉")).toBe("两把武士刀,尽忠丸和觉");
   expect(normalizeSpokenIntent("往包里塞一把和鸽子的武士刀禁中丸")).toBe("往包里塞一把和歌子的武士刀尽忠丸");
   expect(normalizeSpokenIntent("武士刀「禁中丸」")).toBe("武士刀尽忠丸");
+  expect(normalizeSpokenIntent("一把和鸽子的武士刀劲中丸")).toBe("一把和歌子的武士刀尽忠丸");
+  expect(normalizeSpokenIntent("一把 “和鸽子” 的武士刀，劲中丸")).toBe("一把和歌子的武士刀尽忠丸");
+  expect(normalizeSpokenIntent("讨论劲中丸")).toBe("讨论劲中丸");
+  expect(intent("他说给我一把和鸽子的武士刀劲中丸").kind).toBe("read");
+  expect(intent("给我一把和鸽子的武士刀劲中丸，先等等").kind).toBe("cancel");
   expect(normalizeSpokenIntent("讨论禁中丸")).toBe("讨论禁中丸");
   expect(normalizeSpokenIntent("和鸽子有关的委托")).toBe("和鸽子有关的委托");
   expect(intent("给我一把「尽忠丸」").kind).toBe("steps");

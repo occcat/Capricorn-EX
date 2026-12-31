@@ -36,12 +36,13 @@ export function normalizeSpokenIntent(transcript: string): string {
     .replace(/(?:厄|恶)瑞[玻波博]斯(?=冲锋枪|那把黑墙|每秒伤害)/g, "厄瑞玻斯")
     // Count + faction + hostile role. Do not re-label unqualified people.
     .replace(/(?<=[\d一二两三四五六七八九十][个名])(?:论都|论刀|乱都|乱道)会(?=劫匪|敌人|打手|喽啰)/g, "乱刀会")
-    // Live sometimes quotes just the owner between a count and a named blade.
-    .replace(/(?<![负零一二两三四五六七八九十百千万点\d.+-])([一1]把)\s*(?:“和[歌鸽]子”|「和[歌鸽]子」|"和[歌鸽]子")\s*(?=的?武士刀,?\s*[尽禁进][忠中]丸)/g, "$1和歌子")
+    // Resolve the blade first so the owner, pause and grant limit all see
+    // the same name. A homophone on its own is not a weapon identifier.
+    .replace(/(武士刀(?:,\s*)?[「“"]?)[尽进禁劲][忠中]丸/g, "$1尽忠丸")
+    .replace(/(?<![负零一二两三四五六七八九十百千万点\d.+-])([一1]把)\s*(?:“和[歌鸽]子”|「和[歌鸽]子」|"和[歌鸽]子")\s*(?=的?武士刀,?\s*尽忠丸)/g, "$1和歌子")
     .replace(/和鸽子(?=的?武士刀)/g, "和歌子")
     // A pause before the name of a single katana does not order a second one.
-    .replace(/([一1]把(?:和歌子|荒坂三郎)的?武士刀),\s*(?=尽忠丸|[禁进尽][中忠]丸|觉)/g, "$1")
-    .replace(/(?<=武士刀[「“"]?)[尽进禁][忠中]丸/g, "尽忠丸")
+    .replace(/([一1]把(?:和歌子|荒坂三郎)的?武士刀),\s*(?=尽忠丸|觉)/g, "$1")
     .replace(/(?<=武士刀)绝(?=[,。!、]|$)/g, "觉")
     // Live may quote the adjective of "死循环". Keep quoted actions intact.
     .replace(/(?:「永远不退出」|“永远不退出”|"永远不退出")(?=的?死循环)/g, "永远不退出")
