@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/banner.svg" alt="Capricorn-EX · 摩羯" width="100%" />
+<a href="mod/assets/capri.png"><img src="docs/assets/banner.png" alt="Capricorn-EX · 摩羯，点击查看游戏使用的透明正面立绘" width="100%" /></a>
 
 **住进你和 V 共用神经回路里的《边缘行者 2》全双工原版声纹与黑墙脑内伴侣**
 
@@ -178,7 +178,7 @@ flowchart TB
 
 ![摩羯正面立绘、语音波形和双方字幕的本地渲染](docs/assets/portrait-hud.png)
 
-摩羯使用一张透明 2D 贴图。她在屏幕上始终正对玩家，转动镜头、上下车、切换停靠角都不会翻转或拉伸立绘。打开 **Capricorn-EX Studio → HUD** 可以逐个预览，每次持续 4 秒。关闭实时字幕后立绘仍然可见。
+摩羯使用一张[透明 2D 贴图](mod/assets/capri.png)。她在屏幕上始终正对玩家，转动镜头、上下车、切换停靠角都不会翻转或拉伸立绘。打开 **Capricorn-EX Studio → HUD** 可以逐个预览，每次持续 4 秒。关闭实时字幕后立绘仍然可见。
 
 | 状态 | 出现时机 | 画面变化 |
 |---|---|---|
