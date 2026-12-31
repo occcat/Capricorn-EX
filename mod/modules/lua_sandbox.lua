@@ -429,7 +429,34 @@ local function matchesDeviceKind(dev, kindFilter)
     return false
 end
 
-local function createCapriApi(logs, allowlistedFacts)
+local function disableDevice(dev)
+    local touched = false
+    pcall(function()
+        if type(dev.TurnOffDevice) == "function" then
+            dev:TurnOffDevice()
+            touched = true
+        end
+    end)
+    pcall(function()
+        if type(dev.SetJammed) == "function" then
+            dev:SetJammed(true)
+            touched = true
+        end
+    end)
+    pcall(function()
+        local eid = resolveEntityId(dev)
+        if eid ~= nil and Game and type(Game.GetDeviceSystem) == "function" then
+            local ds = Game.GetDeviceSystem()
+            if ds and type(ds.DisableDevice) == "function" then
+                ds:DisableDevice(eid)
+                touched = true
+            end
+        end
+    end)
+    return touched
+end
+
+local function createCapriApi(logs, allowlistedFacts, scan)
     local capri = {}
 
     function capri.log(...)
@@ -534,6 +561,7 @@ local function createCapriApi(logs, allowlistedFacts)
             return {}
         end
 
+        if scan then scan.npcs = true end
         local filtered = {}
         for _, item in ipairs(rawList) do
             local itemEid = resolveEntityId(item)
@@ -719,30 +747,7 @@ local function createCapriApi(logs, allowlistedFacts)
         for i = 1, #devs do
             local dev = devs[i]
             if isDeviceActive(dev) and matchesDeviceKind(dev, kindFilter) then
-                local touched = false
-                pcall(function()
-                    if type(dev.TurnOffDevice) == "function" then
-                        dev:TurnOffDevice()
-                        touched = true
-                    end
-                end)
-                pcall(function()
-                    if type(dev.SetJammed) == "function" then
-                        dev:SetJammed(true)
-                        touched = true
-                    end
-                end)
-                pcall(function()
-                    local eid = resolveEntityId(dev)
-                    if eid ~= nil and Game and type(Game.GetDeviceSystem) == "function" then
-                        local ds = Game.GetDeviceSystem()
-                        if ds and type(ds.DisableDevice) == "function" then
-                            ds:DisableDevice(eid)
-                            touched = true
-                        end
-                    end
-                end)
-                if touched then
+                if disableDevice(dev) then
                     disabled = disabled + 1
                 end
             end
@@ -1071,6 +1076,86 @@ local function createCapriApi(logs, allowlistedFacts)
     end
 
     return capri
+end
+
+-- Fixed commands only. Never expose the pending approval or its issuer to capri.* scripts.
+local pendingPreset
+
+function M.preset(args, cmd)
+    local prior = pendingPreset
+    pendingPreset = nil
+    local function reject(reason)
+        return { ok = false, worldFact = reason, data = {} }
+    end
+    local scout = args.preset == "scout"
+    if not cmd or (not scout and args.preset ~= "escape") or not config.values.enableLuaCodeMode then
+        return reject("预案不可用，请检查战术沙箱开关。")
+    end
+    local now = os.time()
+    if args.previewId and (not prior or args.previewId ~= prior.id or prior.preset ~= args.preset
+        or prior.host ~= cmd.hostSession or prior.world ~= cmd.modSession
+        or prior.blackwall ~= config.values.allowBlackwall or now >= prior.expires) then
+        return reject("预案已失效，请重新预览。")
+    end
+    local scan = {}
+    local capri = createCapriApi({}, {}, scan)
+    local npcs = capri.npcs(20)
+    if not scan.npcs or not extractCoords(capri.player()) then
+        return reject("无法确认周围人员，已暂停预案。")
+    end
+    local targets = {}
+    for _, npc in ipairs(npcs) do
+        if not isEntityDead(npc) then
+            if not isEntityHostile(npc) then return reject("附近有非敌对人员，预案已取消。") end
+            if not scout then targets[#targets + 1] = npc end
+        end
+    end
+    if scout then
+        for _, dev in ipairs(capri.devices(20)) do
+            if isDeviceActive(dev) and matchesDeviceKind(dev, "camera") and not matchesDeviceKind(dev, "turret") then
+                targets[#targets + 1] = dev
+            end
+        end
+    end
+    if #targets == 0 then return reject("20 米内没有符合条件的目标。") end
+    if #targets > 12 then return reject("目标太多，请靠近小队后再预览。") end
+    local ids = {}
+    for _, target in ipairs(targets) do
+        local eid = resolveEntityId(target)
+        local ok, hash = pcall(function() return eid.hash end)
+        local id = tostring(ok and hash or eid)
+        if not id:match("^%d+U?L?L?$") or not extractCoords(target) then
+            return reject("目标身份或距离不明，已暂停预案。")
+        end
+        ids[#ids + 1] = id
+    end
+    table.sort(ids)
+    local signature = table.concat(ids, ",")
+    if not args.previewId then
+        pendingPreset = {
+            id = cmd.commandId, host = cmd.hostSession, world = cmd.modSession, preset = args.preset,
+            signature = signature, blackwall = config.values.allowBlackwall, expires = now + 15
+        }
+        local action = scout and ("关闭摄像头 ×" .. #ids) or ("致盲并干扰敌人武器 ×" .. #ids)
+        local limit = config.values.allowBlackwall and "不使用黑墙或致命手段" or "黑墙已关闭，不使用致命手段"
+        return { ok = true, worldFact = "20 米内" .. action .. "，" .. limit .. "。15 秒内说「确认预案」或「取消预案」。", data = {} }
+    end
+    if signature ~= prior.signature then return reject("目标已变，预案已取消。") end
+    local submitted = 0
+    for _, target in ipairs(targets) do
+        local applied
+        if scout then
+            applied = disableDevice(target)
+        else
+            applied = capri.blind(target) and capri.jamWeapon(target)
+        end
+        if applied then submitted = submitted + 1 end
+    end
+    if submitted ~= #targets then
+        return { ok = false, status = "unknown", worldFact = "部分动作未确认，请核对战局，勿重复提交。", data = {} }
+    end
+    local action = scout and "关闭摄像头" or "非致命干扰"
+    return { ok = true, status = "submitted", worldFact = "已请求" .. action .. " ×" .. submitted .. "。", data = {} }
 end
 
 local function packPcall(...)

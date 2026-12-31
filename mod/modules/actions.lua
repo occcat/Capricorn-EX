@@ -242,7 +242,7 @@ local function submit(request, message, data, verify)
     return { ok = true, status = "submitted", worldFact = message, data = data }
 end
 
-function M.execute(action, args)
+function M.execute(action, args, command)
     args = type(args) == "table" and args or {}
 
     if action == "blackwall_pulse" and config.values.allowBlackwall == false then
@@ -253,7 +253,7 @@ function M.execute(action, args)
         }
     end
 
-    if action == "lua_exec" and config.values.enableLuaCodeMode == false then
+    if (action == "lua_exec" or action == "tactical_preset") and config.values.enableLuaCodeMode == false then
         return {
             ok = false,
             worldFact = "宿主已在设置面板中关闭语音 Lua 战术沙箱。",
@@ -268,6 +268,10 @@ function M.execute(action, args)
     local player = Game.GetPlayer()
     if not player then
         return { ok = false, worldFact = "宿主神经实体尚未就绪。", data = {} }
+    end
+
+    if action == "tactical_preset" then
+        return luaSandbox.preset(args, command)
     end
 
     if action == "blackwall_pulse" then
