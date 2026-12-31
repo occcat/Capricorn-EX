@@ -98,9 +98,13 @@ local function fitCaption(slot, text, prefix, width, rows, lineHeight)
     return display, height
 end
 
-local function drawPanel(settings, host, preview, scale, pad, line, width, height, side, frame)
+local function drawPanel(settings, host, preview, scale, pad, line, width, height, side, frame, portraitOnly)
     local list = ImGui.GetWindowDrawList()
     local x, y = ImGui.GetWindowPos()
+    if portraitOnly then
+        portrait.draw(list, x + pad, y + pad, side)
+        return
+    end
     local left = x + side + (side > 0 and pad or 0)
     local right = x + width
     local textX, textW = left + pad, right - left - 2*pad
@@ -219,6 +223,7 @@ function M.draw(settings, host, overlayOpen, studio)
     local margin = math.max(0, math.min(36, math.floor((displayW - width) / 2), math.floor((displayH - height) / 2)))
     local x = right and (displayW - margin - width) or margin
     local y = bottom and (displayH - margin - height) or margin
+    local portraitOnly = false
 
     -- A preview should remain visible even if the editor now covers the selected corner.
     if preview and overlayOpen and studio.x and x < studio.x + studio.width and x + width > studio.x
@@ -229,11 +234,28 @@ function M.draw(settings, host, overlayOpen, studio)
             x = otherX
         elseif otherY >= studio.y + studio.height or otherY + height <= studio.y then
             y = otherY
+        elseif side > 0 then
+            -- On a tall Studio at 720p neither corner may fit. Use the
+            -- wider gutter, dropping the timer panel before losing the face.
+            local roomL, roomR = studio.x, displayW - studio.x - studio.width
+            local gutter = math.floor(math.max(roomL, roomR)) - 16
+            if gutter >= 80 + 2*pad then
+                if gutter >= minText + 3*pad + 96 then
+                    width = math.min(width, gutter)
+                    side = math.min(side, width - minText - 3*pad)
+                else
+                    portraitOnly = true
+                    side = math.min(side, gutter - 2*pad)
+                    width, height = side + 2*pad, side + 2*pad
+                    y = bottom and (displayH - margin - height) or margin
+                end
+                x = roomR >= roomL and (displayW - width - 8) or 8
+            end
         end
     end
 
     -- Permit temporary dragging in the editor. Dock again on any layout change or overlay close.
-    if not overlayOpen or lastLayout.anchor ~= anchor or lastLayout.width ~= width or lastLayout.height ~= height
+    if not overlayOpen or restart or lastLayout.anchor ~= anchor or lastLayout.width ~= width or lastLayout.height ~= height
         or lastLayout.x ~= x or lastLayout.y ~= y then
         ImGui.SetNextWindowPos(x, y, ImGuiCond.Always)
         lastLayout.anchor, lastLayout.width, lastLayout.height = anchor, width, height
@@ -248,7 +270,7 @@ function M.draw(settings, host, overlayOpen, studio)
     ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, 0, 0)
     local visible = ImGui.Begin("##CapricornEX_RelicHUD", flags)
     if visible then
-        local ok, err = pcall(drawPanel, settings, host, preview, scale, pad, line, width, height, side, frame)
+        local ok, err = pcall(drawPanel, settings, host, preview, scale, pad, line, width, height, side, frame, portraitOnly)
         if not ok and M.lastError ~= err then
             M.lastError = err
             print("[Capricorn-EX] HUD: " .. tostring(err))

@@ -101,6 +101,29 @@ describe("CET overlay layout and controls", () => {
     expect((await sim.tick({ delta: 4.1, ui })).uiTrace[0]?.x).toBe(36);
   });
 
+  it("fits a 1.6× preview beside a tall Studio at 720p and restores its full scale", async () => {
+    await sim.init();
+    await sim.setNativeOption("HUD 缩放比例", 1.6);
+    await sim.setOverlay(true);
+    for (const studioWidth of [624, 960]) {
+      const ui = { displayWidth: 1280, displayHeight: 720, studioWidth, fontSize: 24, tab: "hud" };
+      const selected = await sim.tick({ ui: { ...ui, input: { preview_playful: true } } });
+      const studio = selected.uiTrace.find((item) => item.label.endsWith("###CapricornEXStudio"))!;
+      const preview = await sim.tick({ delta: 0.32, ui });
+      expect(preview.logs).toEqual([]);
+      const tiles = preview.uiTrace.filter((item) => item.kind === "image");
+      expect(tiles.length).toBeGreaterThan(3);
+      for (const tile of tiles) {
+        expect(tile.x).toBeGreaterThan(studio.x + studio.width);
+        expect(tile.x + tile.width).toBeLessThanOrEqual(ui.displayWidth);
+      }
+      if (studioWidth === 624) expect(preview.textsDrawn).toContain("动画预览");
+      const restored = await sim.tick({ delta: 4.1, ui });
+      expect(restored.uiTrace[0]).toEqual(selected.uiTrace[0]);
+      expect((await bridge.pollSettings()).hudScale).toBe(1.6);
+    }
+  });
+
   it("supports cancelling, expiring and confirming the wipe from both entry points", async () => {
     await sim.init();
     await sim.setOverlay(true);
