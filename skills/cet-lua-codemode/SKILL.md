@@ -28,7 +28,7 @@ description: Cyberpunk 2077 CET Lua Code Mode (cp2077_lua_codemode) 复合战术
 | | `capri.player() -> userdata \| table \| nil` | 获取宿主玩家实体（可用于 `player:GetEntityID()`）。 |
 | | `capri.pos() -> { x, y, z }` | 获取宿主三维坐标。 |
 | | `capri.distance(a, b?) -> number` | 计算两点或两实体距离（米），省略 `b` 默认距宿主距离。 |
-| | `capri.lookAt() -> table \| nil` | 获取宿主准星当前锁定的实体，无锁定返回 `nil`。 |
+| | `capri.lookAt() -> table \| nil` | 直接返回准星锁定的游戏实体，可直接传给 `capri.teleportBehind`。没有锁定时返回 `nil`，此时跳过位移，不能擅自改用附近其他目标。 |
 | **战场扫描** | `capri.npcs(maxDist?) -> table[]` | 返回 `maxDist` 米内（默认 50m）存活未倒地的 NPC 列表。 |
 | | `capri.enemies(maxDist?) -> table[]` | **仅返回 `maxDist` 米内存活且 `isHostile == true` 的敌对目标（自动排除平民，战斗首选）**。 |
 | | `capri.civilians(maxDist?) -> table[]` | 仅返回 `maxDist` 米内存活且 `isHostile == false` 的平民列表。 |
@@ -106,7 +106,7 @@ description: Cyberpunk 2077 CET Lua Code Mode (cp2077_lua_codemode) 复合战术
 local camsOff = capri.disableDevices(35, "camera")
 capri.heal(100, true)
 capri.setTimeDilation(0.4, "capri_stealth")
-local target = capri.lookAt() or capri.enemies(30)[1]
+local target = capri.lookAt()
 local dest = target and capri.teleportBehind(target, 2.0) or nil
 return { ok = true, camerasDisabled = camsOff, timeDilation = 0.4, moved = dest ~= nil }
 ```

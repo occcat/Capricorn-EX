@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "benchmark:audio": "tsx src/benchmark/audio-replay.ts",
     "benchmark:voice": "tsx src/benchmark/voice-replay.ts",
     "benchmark:ab": "node dist/benchmark/mcp-ab-runner.js --mode ab --concurrency 8 --scenarios all",
     "enroll-voice": "node dist/cli.js enroll-voice",

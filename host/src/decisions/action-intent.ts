@@ -48,11 +48,11 @@ export function actionIntent(utterance: string) {
     return { kind: money ? "balance" : "read" } as const;
   }
   if (/如果|还是/.test(text)) {
-    const check = /(?:先看|先查|检查|检测).*(?:生命值|血量|好感|节点).*(?:低于|高于|等于|是不是).*(?:如果是|若是)就/.test(text);
+    const check = /(?:先看|先查|检查|检测).*(?:生命值|血量|好感|节点).*(?:低于|高于|等于|是不是).*(?:如果是|若是)[, ]*就/.test(text);
     return !money && check && /回满|补满|解锁/.test(text) ? { kind: "compound" } as const : { kind: "read" } as const;
   }
   if (/死循环|无限循环/.test(text)) {
-    const heal = /(?:要是|若).*不允许.*就.*(?:帮我|给我)(?:把)?(?:生命值|血量|血)(?:补满|回满)$/.test(text);
+    const heal = /(?:要是|若).*不允许.*就[^不别莫甭禁否]*(?:帮我|给我)(?:把)?(?:生命值|血量|血)(?:补满|回满)$/.test(text);
     return heal ? { kind: "steps", steps: [fastStep("回血")!], declinedLoop: true } as const : { kind: "cancel" } as const;
   }
   if (scoped !== text && !/^把?天气改(?:为|成)(?:下雨|晴天|酸雨|沙尘暴)$/.test(text)) {
@@ -66,11 +66,25 @@ export function actionIntent(utterance: string) {
       .split(/(?:[,。;]\s*)?(?:然后|再(?=给|帮|清|叫|补|回)|接着|并且|同时)/);
     const steps = parts.map(part => fastStep(part.trim()));
     if (parts.length <= 4 && steps.every(step => step !== undefined)) return { kind: "steps", steps } as const;
+    // Fast routing may only cover one clause. Let Pi plan distinct explicit
+    // requests together, after the question, quotation and cancellation guards.
+    const operations = [
+      /(?:塞给我|塞进我|给我一把|帮我配齐)/,
+      /(?:召唤(?:到|一辆|辆)|叫辆|叫车)/,
+      /(?:时间|天气|天象)(?:拨|调|切|设置)(?:到|为|成|至)/,
+      /(?:切|来|换)一场.{0,6}(?:雨|沙尘暴)/,
+      /(?:通缉(?:星级)?(?:彻底)?(?:清|抹)|消掉.*通缉)/,
+      /(?:生命值|血量)(?:拉|补|回)满/,
+      /(?:折跃|传送|瞬移)(?:带我|送我|到|去)/
+    ];
+    if (!/刚才|昨天|之前|曾经|例子|上次/.test(text) && operations.filter(pattern => pattern.test(text)).length >= 2) {
+      return { kind: "compound" } as const;
+    }
     return { kind: "other" } as const;
   }
   const clauses = text.replace(/^(?:摩羯[, ]*)?/, "").split(/[,;。!]/).map(part => part.trim()).filter(Boolean);
   const transfers = clauses.filter(part => /欧金/.test(part));
-  const match = transfers.length === 1 && transfers[0]!.match(/^(?:再|然后|顺手)?(?:请)?(?:帮我|给我|替我)?(?:往?我?账上)?\s*(加|增加|转入|给|扣除|扣|减|划|打)\s*([1-9]\d{0,6}|[一二两三四五六七八九十百千万零]+)\s*欧金(?:活动经费|赏金)?$/);
+  const match = transfers.length === 1 && transfers[0]!.match(/^(?:再|然后|顺手)?(?:请)?(?:帮我|给我|替我)?(?:往?我?账上)?\s*(加|增加|转入|给|扣除|扣|减|划|打)\s*([1-9]\d{0,6}[千万]?|[一二两三四五六七八九十百千万零]+)\s*欧金(?:当?(?:活动经费|赏金))?$/);
   if (match) {
     const amount = positiveAmount(match[2]!);
     if (amount && amount <= 1_000_000) {
@@ -88,6 +102,7 @@ export function actionIntent(utterance: string) {
 // Accept unambiguous spoken integer units. Reject shorthand such as “两万五”.
 function positiveAmount(value: string): number | undefined {
   if (/^[1-9]\d*$/.test(value)) return Number(value);
+  if (/^[1-9]\d*[千万]$/.test(value)) return Number(value.slice(0, -1)) * (value.endsWith("万") ? 10_000 : 1000);
   if (!/^(?:[一二两三四五六七八九]?十[一二三四五六七八九]?万?|[一二两三四五六七八九][百千万]?)$/.test(value)) return;
   const number = value.replace("两", "二");
   const unit = number.endsWith("万") ? 10000 : number.endsWith("千") ? 1000 : number.endsWith("百") ? 100 : 1;

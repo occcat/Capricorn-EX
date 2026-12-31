@@ -17,6 +17,7 @@ Host 约每 120 毫秒轮询，空闲时每 1.5 秒刷新心跳，正常关闭�
 
 - `studio.live` 区分 `unavailable`、`connecting`、`ready` 和 `error`。`hostOnline` 表示本地进程在线，`studio.audioEnabled` 表示本机音频桥已启动。仅文字输入会阻止上传麦克风音频，仍可能播放语音回复。
 - 按住说话时，Mod 约每 500 毫秒刷新 `pttPressed`。Host 在长请求期间仍轮询松键状态，按键快照超过 2.5 秒即停止放行 PTT 输入。
+- 在一次按住说话期间，Live 的静音下行帧不切断转写。Host 暂存首个客户端委托，等到松键至少 1100 毫秒且最近 240 毫秒未收到新转写后再下发，重复委托不会重复写入。下次按键、模式切换或断线会丢弃尚未下发的委托。该窗口无法保证极迟的改口生效，结果不明时请先核对游戏状态。
 - Studio 一次只提交一个 `textPromptNonce`。仅当 `studio.textPromptAck` 匹配、`textPromptResult` 为 `accepted` 且原稿未变化时才清稿。`accepted` 表示 Host 已受理，游戏可能仍在处理。不可用、失败、断线或 30 秒未确认时保留草稿。若游戏可能已处理，先核对游戏状态再重试。
 - `textPrompt`、`pttPressed` 与预览动画不写入长期设置。发送期间文本会出现在本机 IPC，启用记忆时部分已受理的对话可能写入 Host 的记忆库。
 - 清空记忆需在 5 秒内再次确认。Host 按 `clearMemoryNonce` 清除本地长期记忆，持久化后写 `studio.clearMemoryAck`。离线请求在下次握手前处理，在线清除触发 Live 会话重建。清除范围限于本地长期记忆库。

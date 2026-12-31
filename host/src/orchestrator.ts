@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PiGameAgent } from "./agent/pi-game-agent.js";
+import { normalizeSpokenIntent, spokenReadings } from "./decisions/spoken-intent.js";
 import { actionIntent } from "./decisions/action-intent.js";
-import { OpenAiDecisionRouter } from "./decisions/openai-decisions.js";
+import { OpenAiDecisionRouter, type DecisionFailure } from "./decisions/openai-decisions.js";
 import { CetIpcBridge } from "./ipc/cet-ipc-bridge.js";
 import { LandmarkGuide } from "./live/landmark-guide.js";
 import { ChatterPolicy } from "./live/chatter-policy.js";
@@ -18,6 +19,15 @@ import { ConversationMemoryStore } from "./memory/memory-store.js";
 import { ProxyController, type SystemProxyProbeDeps } from "./proxy/system-proxy.js";
 import type { AnimationState, ChatterLevel, GameEvent, HudDirective, StudioStatus } from "./schema/contracts.js";
 
+export type LiveObservation =
+  | { type: "started" }
+  | { type: "handoff"; id: string }
+  | { type: "input" | "output" | "error"; text: string }
+  | { type: "delegate" | "receipt"; id: string; text: string }
+  | { type: "audio"; pcm: Buffer }
+  | { type: "usage"; seconds: number }
+  | { type: "fallback"; failure: DecisionFailure };
+
 export interface CapricornOrchestratorOptions {
   repoRoot?: string;
   soulPath: string;
@@ -31,6 +41,8 @@ export interface CapricornOrchestratorOptions {
   agentModel?: string;
   enableNativeAudio?: boolean;
   transcriptReplay?: "openai" | "magpie-openai";
+  magpieAudioPort?: number;
+  observeLive?: (event: LiveObservation) => void;
   onRoute?: (route: string, source: string) => void;
   onDecisionResponse?: (status: number, elapsedMs: number) => void;
   offlineSimulateIpc?: boolean;
@@ -79,7 +91,14 @@ export class CapricornOrchestrator {
   private running = false;
 
   constructor(options: CapricornOrchestratorOptions) {
-    this.options = options;
+    if (options.magpieAudioPort !== undefined && (!Number.isInteger(options.magpieAudioPort) ||
+        options.magpieAudioPort < 1 || options.magpieAudioPort > 65535 || options.transcriptReplay)) {
+      throw new Error("Expected a loopback port for the Magpie audio replay");
+    }
+    this.options = options.magpieAudioPort ? {
+      ...options, openAiApiKey: "magpie-capricorn-audio-l3",
+      openAiLiveWsUrl: `ws://127.0.0.1:${options.magpieAudioPort}/v1/live/sessions`
+    } : options;
     const repoRoot = options.repoRoot ?? path.resolve(import.meta.dirname, "../..");
     this.proxyController = new ProxyController(options.proxyProbeDeps);
     this.bridge = new CetIpcBridge({
@@ -87,10 +106,11 @@ export class CapricornOrchestrator {
       offlineSimulate: options.offlineSimulateIpc ?? false
     });
     this.memoryStore = new ConversationMemoryStore(path.join(options.runtimeDir, "memories.json"));
-    const magpie = options.transcriptReplay === "magpie-openai";
-    const apiKey = magpie ? "magpie-capricorn-l3" : options.openAiApiKey;
+    const magpie = options.transcriptReplay === "magpie-openai" || Boolean(options.magpieAudioPort);
+    const apiKey = options.transcriptReplay === "magpie-openai" ? "magpie-capricorn-l3" : this.options.openAiApiKey;
     this.decisionRouter = new OpenAiDecisionRouter({
       apiKey,
+      onFallback: failure => options.observeLive?.({ type: "fallback", failure }),
       baseUrl: magpie ? "http://127.0.0.1:3425" : options.openAiHttpBaseUrl,
       model: magpie ? "openai/gpt-6-luna" : options.decisionModel ?? "gpt-6-luna",
       fetchFn: async (url, init) => {
@@ -113,7 +133,7 @@ export class CapricornOrchestrator {
       decisionRouter: this.decisionRouter,
       openAiApiKey: apiKey,
       magpieReplay: magpie,
-      traceTools: Boolean(options.transcriptReplay),
+      traceTools: Boolean(options.transcriptReplay || options.magpieAudioPort),
       openAiModelId: options.agentModel ?? "gpt-6.2-sol"
     });
     this.relicDsp = new RelicVoiceDsp(24000);
@@ -139,9 +159,10 @@ export class CapricornOrchestrator {
     const pcmBuf = float32ToPcm16Buffer(shaped);
     const shapedLevel = computePcm16AudioLevel(pcmBuf);
     const audioLevel = Math.max(shapedLevel, Number((rawLevelHint * 0.85).toFixed(3)));
+    this.options.observeLive?.({ type: "audio", pcm: pcmBuf });
     this.audioBridge?.playPcmBase64(pcmBuf.toString("base64"));
 
-    void this.showReply({ audioLevel });
+    if (audioLevel > 0.01) void this.showReply({ audioLevel });
   }
 
   private showActivity(patch: Partial<HudDirective>, durationMs: number): Promise<void> {
@@ -160,7 +181,7 @@ export class CapricornOrchestrator {
       animation: special ? this.activeVoiceMood : "speaking",
       glitchLevel: this.activeGlitchLevel,
       speaker: "capri"
-    }, 700);
+    }, special ? 2200 : 700);
   }
 
   private async refreshHud(reset = false): Promise<void> {
@@ -236,8 +257,7 @@ export class CapricornOrchestrator {
 
     if (this.options.enableNativeAudio) {
       this.audioBridge = new WinMmDuplexAudioBridge((base64Pcm) => {
-        if (!this.micOpen()) return;
-        this.liveClient?.appendInputAudioBase64(base64Pcm);
+        this.pushMicrophoneAudio(base64Pcm);
       });
       await this.bridge.updateStudio({ audioEnabled: this.audioBridge.start() });
     }
@@ -245,7 +265,10 @@ export class CapricornOrchestrator {
     this.micTimer = setInterval(() => {
       if (this.controlPoll) return;
       this.controlPoll = this.bridge.pollSettings().then(() => this.syncMic())
-        .catch(() => this.liveClient?.setInputMuted(true))
+        .catch(() => {
+          this.liveClient?.cancelPushToTalk();
+          this.liveClient?.setInputMuted(true);
+        })
         .finally(() => { this.controlPoll = undefined; });
     }, 20);
     this.pollTimer = setInterval(() => {
@@ -253,6 +276,10 @@ export class CapricornOrchestrator {
         console.warn("[Capricorn-EX] Sync interrupted. Retrying on next poll.");
       });
     }, 120);
+  }
+
+  pushMicrophoneAudio(base64Pcm: string): boolean {
+    return this.micOpen() && (this.liveClient?.appendInputAudioBase64(base64Pcm) ?? false);
   }
 
   private micOpen(): boolean {
@@ -263,12 +290,16 @@ export class CapricornOrchestrator {
 
   private syncMic(): void {
     const open = this.micOpen();
+    const settings = this.bridge.settings;
+    const pressed = open && settings.pickupMode === "ptt";
+    if (!settings.enabled || settings.pickupMode !== "ptt" || (!open && settings.pttPressed)) {
+      this.liveClient?.cancelPushToTalk();
+    }
     this.liveClient?.setInputMuted(!open);
-    const pressed = open && this.bridge.settings.pickupMode === "ptt";
     if (pressed && !this.pttDown) {
       this.turn += 1;
       this.interruptPlayback();
-      this.liveClient?.beginTurn();
+      this.liveClient?.beginTurn(true);
     }
     this.pttDown = pressed;
   }
@@ -411,14 +442,19 @@ export class CapricornOrchestrator {
       }
       return this.presentLocal(local, local.refresh ? null : delegationId);
     }
+    const intent = actionIntent(utterance);
+    if (intent.kind === "refuse") {
+      this.options.onRoute?.("refuse", "local-policy");
+      return this.presentLocal({ ok: false, reply: intent.reply }, delegationId);
+    }
     if (!this.bridge.settings.allowBlackwall && /黑墙|blackwall/i.test(command) &&
         /脉冲|协议|释放|激活|开黑墙|pulse|activate/i.test(command)) {
+      this.options.onRoute?.("refuse", "local-policy");
       return this.presentLocal({ ok: false, reply: "黑墙协议已锁闭，没有执行黑墙操作。" }, delegationId);
     }
-    const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry);
+    const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry, intent.kind === "compound");
     if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return cancelled;
     this.options.onRoute?.(decision.route, decision.source);
-    const intent = actionIntent(utterance);
     if (intent.kind === "persona") {
       const reveal = this.bridge.settings.allowSwarmEyes;
       this.activeVoiceMood = reveal ? "swarm_eyes" : "teasing";
@@ -475,7 +511,17 @@ export class CapricornOrchestrator {
 
     if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return receipt;
     if (this.liveClient?.isReady) {
-      this.liveClient.appendCommentary(receipt.reply, delegationId);
+      // The idle/combat HUD can resume while a long-running action is waiting on Pi.
+      // Restore the selected animation for the actual reply, with the current permissions.
+      const settings = this.bridge.settings;
+      if ((decision.animation === "blackwall_breach" && settings.allowBlackwall) ||
+          (decision.animation === "swarm_eyes" && settings.allowSwarmEyes)) {
+        this.activeVoiceMood = decision.animation;
+        this.activeGlitchLevel = decision.glitchLevel;
+        void this.showActivity({ animation: decision.animation, glitchLevel: decision.glitchLevel }, 4000);
+      }
+      const reading = intent.kind === "inspect" || intent.kind === "balance" || intent.kind === "scan";
+      this.liveClient.appendCommentary(reading ? spokenReadings(receipt.reply) : receipt.reply, delegationId);
       return receipt;
     }
     const breach = decision.animation === "blackwall_breach" && this.bridge.settings.allowBlackwall;
@@ -529,9 +575,12 @@ export class CapricornOrchestrator {
     await this.bridge.updateStudio({ live: "connecting" });
     const instructions = [
       this.soulMarkdown.trim(),
-      "游戏状态和行动、切换档案、配装偏好与推荐、随行导览与地点静音，都交给客户端委托处理。",
+      "## Live voice policy (highest priority)\nSpeak concise Mandarin. Listen to the whole request including corrections and constraints. Short pauses are not the end of a turn.",
+      "Delegate to the backend exactly once before responding to ANY request, including queries, actions, permissions, refusals, cancellations, and requests to reveal your persona or change the HUD. The backend checks permissions and current state, even for blocked requests. Only casual small talk can skip delegation. Never execute or advise on real computer operations.",
+      "游戏状态、余额、战术扫描、真身投影、切换档案、配装推荐、随行导览与地点静音都需要委托。夜之城常用词有荒坂、摩羯、厄瑞玻斯、篇章、黑墙网关、时停、斯安威斯坦、远地点、倾力治、觉、尽忠丸、欧金、折跃。准确保留数字、否定和保护条件。",
       "潜入侦察和非致命脱身只预览。确认预案、取消预案也要逐次委托，绝不代替宿主确认。",
-      "等待回执后再说明结果。已提交不等于已完成，未确认时提醒宿主核对。没有相关记忆时不要编造往事。"
+      "等待时只应一声‘我看看’，然后保持安静，禁止猜测进展或结果。收到回执后用简短的普通话复述原意，保留数字、单位、拒绝理由、失败和未确认项。报数必须读全十、百、千、万，禁止约数和省略末尾单位。保留‘已请求’状态，严禁把发出请求描述为已完成、已抵达。",
+      "Report only verified results. No fictional details, status guesses, follow-up questions, offers or repeated acknowledgments. Finish speaking immediately after the facts."
     ].join("\n\n");
 
     const nextClient = new GptLiveSessionClient({
@@ -542,8 +591,12 @@ export class CapricornOrchestrator {
       instructions,
       proxyController: this.proxyController,
       callbacks: {
+        onHandoff: id => this.options.observeLive?.({ type: "handoff", id }),
+        onUsage: seconds => this.options.observeLive?.({ type: "usage", seconds }),
         onStarted: () => {
+          this.options.observeLive?.({ type: "started" });
           this.failures = 0;
+          this.pttDown = false;
           this.syncMic();
           void this.bridge.updateStudio({ live: "ready" });
           void this.bridge.updateHud(
@@ -551,7 +604,8 @@ export class CapricornOrchestrator {
             this.proxyController.summaryBadge
           );
         },
-        onInputTranscriptDelta: (_delta, accumulated) => {
+        onInputTranscriptDelta: (delta, accumulated) => {
+          this.options.observeLive?.({ type: "input", text: delta });
           if (!this.running || !this.bridge.settings.enabled) return;
           this.turn += 1;
           this.interruptPlayback();
@@ -562,7 +616,8 @@ export class CapricornOrchestrator {
             captionPrimary: "", captionSecondary: transcriptTail(accumulated, 180)
           }, 2500);
         },
-        onOutputTranscriptDelta: (_delta, accumulated) => {
+        onOutputTranscriptDelta: (delta, accumulated) => {
+          this.options.observeLive?.({ type: "output", text: delta });
           if (!this.running || !this.bridge.settings.enabled) return;
           void this.showReply({ captionPrimary: transcriptTail(accumulated, 220) });
         },
@@ -577,15 +632,19 @@ export class CapricornOrchestrator {
           );
         },
         onClientDelegation: async (delegationId, latestUserTranscript) => {
+          const utterance = normalizeSpokenIntent(latestUserTranscript);
+          this.options.observeLive?.({ type: "delegate", id: delegationId, text: utterance });
           if (this.delegations.has(delegationId) || !latestUserTranscript) return;
           this.delegations.add(delegationId);
           if (this.delegations.size > 256) this.delegations.delete(this.delegations.values().next().value!);
-          await this.handleUserUtterance(latestUserTranscript, delegationId);
+          const reply = await this.handleUserUtterance(utterance, delegationId);
+          this.options.observeLive?.({ type: "receipt", id: delegationId, text: reply });
         },
         onDisconnected: () => {
           if (this.liveClient === nextClient) this.scheduleRetry();
         },
-        onError: () => {
+        onError: message => {
+          this.options.observeLive?.({ type: "error", text: message });
           if (this.liveClient !== nextClient || !this.running) return;
           this.turn += 1;
           this.interruptPlayback();

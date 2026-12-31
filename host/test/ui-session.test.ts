@@ -244,6 +244,75 @@ describe("Host and Studio feedback over real CET files", () => {
     expect(await delegate("again", "确认预案")).toContain("没有有效");
   });
 
+  it("delivers a complete microphone turn once through the CET press and release controls", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    const host = live.orchestrator;
+    vi.spyOn(host.decisionRouter, "evaluateTurn").mockResolvedValue({
+      route: "fast_action", animation: "thinking", glitchLevel: 0, memoryCategory: "none", source: "openai-decisions"
+    });
+    vi.spyOn(host.decisionRouter, "isolateWorldOutcome").mockImplementation(async fact => fact);
+    const dispatch = vi.spyOn(host.bridge, "dispatchAction");
+    const silence = Buffer.alloc(960).toString("base64");
+    await host.start();
+    h.sim.startAutoTick();
+    const before = (await h.sim.getWorld()).eddies;
+    expect(host.pushMicrophoneAudio(silence)).toBe(false);
+    await h.sim.triggerInput("capricorn_ptt_hold", true);
+    await vi.waitFor(() => expect(live.events).toContain("session.input_audio.unmute"));
+    expect(host.pushMicrophoneAudio(silence)).toBe(true);
+    await vi.waitFor(() => expect(live.events).toContain("session.input_audio.append"));
+    live.delta("input_transcript", "帮我加");
+    live.delta("output_audio", silence);
+    const delegate = (id: string) => [...live.wss.clients][0]!.send(JSON.stringify({
+      type: "session.delegation.created", delegation: { id, target: "client" }
+    }));
+    delegate("early");
+    await vi.waitFor(() => expect(live.thoughts.at(-1)).toContain("early"));
+    expect(dispatch).not.toHaveBeenCalled();
+    await h.sim.triggerInput("capricorn_ptt_hold", false);
+    await vi.waitFor(() => expect(host.bridge.settings.pttPressed).toBe(false));
+    expect(host.pushMicrophoneAudio(silence)).toBe(false);
+    live.delta("input_transcript", "七三幺欧金");
+    delegate("second");
+    await vi.waitFor(() => expect(live.commentary.at(-1)).toContain("731"), { timeout: 4000 });
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect((await h.sim.getWorld()).eddies).toBe(before + 731);
+  }, 10000);
+
+  it("restores special HUD effects for the receipt after a long action outlives its initial animation", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    const host = live.orchestrator;
+    await host.start();
+    vi.spyOn(host.decisionRouter, "evaluateTurn").mockResolvedValue({
+      route: "pi_agent", animation: "blackwall_breach", glitchLevel: 2.6, memoryCategory: "none", source: "openai-decisions"
+    });
+    vi.spyOn(host.decisionRouter, "isolateWorldOutcome").mockImplementation(async fact => fact);
+    vi.spyOn(host.piAgent, "executePlayerIntent").mockImplementation(async () => {
+      expect(host.bridge.currentHud.animation).toBe("blackwall_breach");
+      const future = Date.now() + 5500;
+      vi.spyOn(Date, "now").mockReturnValue(future);
+      await host.tick();
+      await vi.waitFor(() => expect(host.bridge.currentHud.animation).toBe("idle"));
+      return { ok: true, worldFact: "黑墙脉冲已释放。" };
+    });
+    await host.handleUserUtterance("开黑墙清掉敌人，别伤平民", "long");
+    live.delta("output_transcript", "黑墙脉冲已释放。");
+    await vi.waitFor(() => expect(host.bridge.currentHud).toMatchObject({
+      speaker: "capri", animation: "blackwall_breach", glitchLevel: 2.6, captionPrimary: "黑墙脉冲已释放。"
+    }));
+    const pause = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1300);
+    await host.tick();
+    live.delta("output_transcript", "平民安全。");
+    await vi.waitFor(() => expect(host.bridge.currentHud).toMatchObject({
+      animation: "blackwall_breach", captionPrimary: "黑墙脉冲已释放。平民安全。"
+    }));
+    pause.mockReturnValue(Date.now() + 2400);
+    await host.tick();
+    expect(host.bridge.currentHud.animation).toBe("idle");
+  });
+
   it("recovers an unexpected close and ignores redelivered delegation IDs", async () => {
     const h = await setup();
     const live = await loopback(h.sim);

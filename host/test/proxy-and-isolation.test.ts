@@ -145,7 +145,38 @@ describe("PersonaIsolationGate & OpenAiDecisionRouter", () => {
     // swarm_eyes was disallowed by setting, so router must clamp to safe combat fallback!
     expect(decision.animation).not.toBe("swarm_eyes");
     expect(decision.memoryCategory).toBe("preference");
+    await router.evaluateTurn("更新两个白名单节点，跳过锁住的主线。", telemetry, true);
+    expect(calls[1]).toMatchObject({
+      input: [{ content: [expect.anything(), { text: expect.stringContaining('"compoundRequest":true') }] }],
+      questions: expect.arrayContaining([expect.objectContaining({
+        name: "route", instructions: expect.stringContaining("protected quest nodes")
+      })])
+    });
   });
+});
+
+it("distinguishes an explicit refusal from a malformed response or transport outage without exposing raw errors", async () => {
+  const failures: string[] = [];
+  const responses = [
+    Response.json({ answers: [{ name: "route", type: "refusal" }] }),
+    Response.json({ answers: [] }),
+    Response.json({ answers: "invalid" }),
+    new Response("broken"),
+    new Response(null, { status: 502 })
+  ];
+  const router = new OpenAiDecisionRouter({
+    apiKey: "unit",
+    onFallback: event => failures.push(event.stage + " " + event.reason),
+    fetchFn: async () => {
+      const response = responses.shift();
+      if (!response) throw new Error("sensitive network detail");
+      return response;
+    }
+  });
+  await router.evaluateTurn("权限");
+  await router.isolateWorldOutcome("已收到请求。", "状态未知。");
+  for (let i = 0; i < 4; i++) await router.evaluateTurn("天气");
+  expect(failures).toEqual(["route refused", "persona missing-answer", "route schema", "route invalid-json", "route http", "route network"]);
 });
 
 it("does not count missing, refused or invalid route choices as an online classification", async () => {
