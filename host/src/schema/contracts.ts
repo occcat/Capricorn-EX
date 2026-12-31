@@ -146,12 +146,22 @@ export const TacticalPresetSchema = z.object({
   previewId: z.string().uuid().optional()
 }).strict();
 
+export const LuaExecutionSchema = z.object({
+  code: z.string().min(1),
+  intentSummary: z.string().optional(),
+  nonlethal: z.boolean().optional(),
+  separateTransfer: z.boolean().optional(),
+  maxSteps: z.number().int().positive().optional(),
+  allowlistedQuestFacts: z.record(z.string(), z.boolean()).optional()
+}).strict();
+
 export const GameCommandSchema = CommandIdentity.extend({
   expiresAtMs: z.number().int().positive(),
   seq: z.number().int().positive(),
   action: z.enum(GAME_ACTION_NAMES),
   args: z.record(z.string(), z.unknown()).default({})
-}).refine(command => command.action !== "tactical_preset" || TacticalPresetSchema.safeParse(command.args).success);
+}).refine(command => command.action !== "tactical_preset" || TacticalPresetSchema.safeParse(command.args).success)
+  .refine(command => command.action !== "lua_exec" || LuaExecutionSchema.safeParse(command.args).success);
 
 export type GameCommand = z.infer<typeof GameCommandSchema>;
 

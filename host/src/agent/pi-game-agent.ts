@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
 import {
   DefaultResourceLoader,
   ModelRuntime,
@@ -16,13 +18,16 @@ import type { ModActionResult } from "../schema/contracts.js";
 import {
   FORBIDDEN_HOST_SYSTEM_TOOLS,
   assertZeroHostSystemTools,
-  createCyberpunkGameTools
+  createCyberpunkGameTools,
+  type TurnLimits
 } from "../tools/game-tools.js";
 
 const GAME_ENGINE_SYSTEM_PROMPT = `You are the submerged neural action cortex of Project Capricorn inside Cyberpunk 2077.
 Your ONLY role is to inspect player telemetry, search the Night City codex, and execute in-game cp2077_* tools requested by the host's utterance.
 - You have ZERO access to the user's real operating system, files, or shell. Never attempt or mention system commands.
 - Use dedicated tools for single actions: cp2077_give_item (including Phantom Liberty Blackwall gear: 军用科技「篇章」Mk.6, 厄瑞玻斯, 黑墙网关芯片), cp2077_blackwall_pulse (area Blackwall breach pulse that eliminates hostiles while sparing civilians), cp2077_spawn_vehicle, cp2077_modify_vital, cp2077_add_eddies, cp2077_set_wanted_level, cp2077_set_time_weather, cp2077_teleport, cp2077_quest_fact, cp2077_hud_cue.
+- Follow constraints literally. If a player protects civilians or forbids lethal force, honor that constraint throughout the other requested actions. Never use a lethal pulse for a nonlethal order. Read a condition before acting on it. Skip protected quest facts, but complete explicitly authorized independent steps. All money changes are handled separately by the host. Never add money via items or scripts. For nonlethal orders or a separate transfer, use capri.* helpers only.
+- For equipment use the exact Chinese name with cp2077_give_item. Do not invent item IDs. Use the codex to resolve ambiguous names. When multiple actions are requested ensure every step is accounted for.
 - Before multi-step tactical, blackwall or Lua actions, use cp2077_read_skill with the corresponding built-in manual. Never retry a write whose outcome is unknown.
 - For composite, spatial, or custom tactical maneuvers (e.g. disabling nearby security cameras/turrets, activating time dilation, teleporting behind a hostile for a backstab, non-lethal system collapse/blinding/weapon-jamming, inspecting nearby enemies/civilians/devices, or chaining multi-step combat actions), call cp2077_lua_codemode with clean Lua 5.1 using capri.* helpers and return a summary table. If the Blackwall firewall or sandbox reports an error, immediately self-heal by rewriting the script per the recovery hint.
 - Return a single concise Chinese sentence describing ONLY the in-universe game-world outcome that actually occurred (e.g. "已撕开黑墙网关抹除周围追兵，并把军用科技『篇章』Mk.6 与厄瑞玻斯写入宿主背包。").
@@ -34,13 +39,25 @@ export interface PiGameAgentOptions {
   decisionRouter: OpenAiDecisionRouter;
   openAiApiKey?: string;
   openAiModelId?: string;
+  magpieReplay?: boolean;
+  traceTools?: boolean;
 }
 
-type GameOutcome = Pick<ModActionResult, "ok" | "worldFact">;
+type GameOutcome = Pick<ModActionResult, "ok" | "worldFact"> & { fallback?: string };
+
+const actionLabels = new Map([
+  ["cp2077_modify_vital", "生命体征"], ["cp2077_set_time_weather", "时间和天气"],
+  ["cp2077_give_item", "装备"], ["cp2077_spawn_vehicle", "载具"],
+  ["cp2077_teleport", "位置"], ["cp2077_set_wanted_level", "通缉"],
+  ["cp2077_blackwall_pulse", "黑墙脉冲"], ["cp2077_lua_codemode", "战术操作"],
+  ["cp2077_quest_fact", "记忆印记"], ["cp2077_add_eddies", "欧金"]
+]);
 
 export class PiGameAgent {
   private readonly options: PiGameAgentOptions;
   private retries = 0;
+  private readonly limits = new AsyncLocalStorage<TurnLimits>();
+  private readonly trace: string[] = [];
   private session: AgentSession | undefined;
 
   constructor(options: PiGameAgentOptions) {
@@ -94,12 +111,14 @@ export class PiGameAgent {
     });
     await loader.reload();
 
-    const gameTools = [...createCyberpunkGameTools(this.options.bridge), createReadSkillToolDescriptor()];
+    const gameTools = [...createCyberpunkGameTools(this.options.bridge, () => this.limits.getStore()), createReadSkillToolDescriptor()];
     const created = await createAgentSession({
       cwd: emptyWorkspaceDir,
       agentDir: isolatedAgentDir,
       modelRuntime,
-      ...(selectedModel ? { model: selectedModel } : {}),
+      model: this.options.magpieReplay
+        ? { ...selectedModel, baseUrl: "http://127.0.0.1:3425/v1/magpie/native/openai/v1" }
+        : selectedModel,
       thinkingLevel: "low",
       noTools: "builtin",
       tools: gameTools.map((tool) => tool.name),
@@ -124,7 +143,7 @@ export class PiGameAgent {
 
   get metrics() {
     const stats = this.session?.getSessionStats();
-    return { retries: this.retries, model: this.session?.model?.id, toolCalls: stats?.toolCalls ?? 0, tokens: stats?.tokens.total ?? 0 };
+    return { trace: this.trace, retries: this.retries, model: this.session?.model?.id, toolCalls: stats?.toolCalls ?? 0, tokens: stats?.tokens.total ?? 0 };
   }
 
   getActiveToolNames(): string[] {
@@ -132,40 +151,99 @@ export class PiGameAgent {
     return this.session.getActiveToolNames();
   }
 
-  async executePlayerIntent(utterance: string): Promise<GameOutcome> {
+  async executePlayerIntent(utterance: string, isCurrent = () => true): Promise<GameOutcome> {
     await this.start();
-    if (actionIntent(utterance).kind !== "other" || !this.options.openAiApiKey || !this.session) {
+    const intent = actionIntent(utterance);
+    if ((intent.kind !== "other" && intent.kind !== "compound") || !this.options.openAiApiKey || !this.session) {
       return this.executeDeterministicFastTrack(utterance);
     }
 
+    const transfer = intent.kind === "compound" ? intent.transfer : undefined;
     const session = this.session;
+    const world = this.options.bridge.telemetry.modSession;
+    const receipts = new Set<string>();
     const failed = new Set<string>();
     const unsubscribe = this.session.subscribe(event => {
       if (event.type === "tool_execution_start" && failed.delete(event.toolName)) this.retries++;
       if (event.type !== "tool_execution_end") return;
-      if (event.isError || event.result?.details?.ok === false) failed.add(event.toolName);
+      const rejected = event.isError || event.result?.details?.ok === false;
+      if (this.options.traceTools) this.trace.push(event.toolName + (rejected ? ":failed" : ""));
+      if (rejected) {
+        failed.add(event.toolName);
+        return;
+      }
+      const label = actionLabels.get(event.toolName);
+      if (label && event.result?.details?.ok === true) receipts.add(label);
     });
     try {
-      await this.session.prompt(utterance);
+      await this.limits.run({
+        nonlethal: /非致命|别用(?:致死)?黑墙|别把(?:人|他们|敌人)弄死/.test(utterance) ||
+          (/留活口/.test(utterance) && !/米外[^。！!]*留活口/.test(utterance)),
+        separateTransfer: Boolean(transfer)
+      }, () => session.prompt(transfer ? transfer.rest : utterance));
     } finally {
       unsubscribe();
     }
     if (this.session !== session) return { ok: false, worldFact: "会话已切换。" };
     const rawAssistantText = session.getLastAssistantText() ?? "";
+    const fallback = receipts.size ? "已收到关于" + [...receipts].join("、") + "的游戏回执，请核对现场效果。" : undefined;
+    if (transfer && !failed.size && rawAssistantText.trim() && receipts.size && isCurrent() &&
+        world && world === this.options.bridge.telemetry.modSession) {
+      const result = await createCyberpunkGameTools(this.options.bridge)
+        .find(tool => tool.name === "cp2077_add_eddies")!.invoke({ amount: transfer.delta });
+      return { ok: result.ok, worldFact: rawAssistantText + " " + result.worldFact,
+        fallback: (fallback ?? "") + (result.ok
+          ? `已${transfer.delta > 0 ? "转入" : "扣除"} ${Math.abs(transfer.delta)} 欧金。`
+          : "转账未确认，请核对余额。") };
+    }
     return {
-      ok: !failed.size && Boolean(rawAssistantText.trim()),
-      worldFact: failed.size ? "部分操作未确认，请先检查当前状态。" : rawAssistantText || "还没有收到明确的行动结果。"
+      ok: !failed.size && Boolean(rawAssistantText.trim()) && !transfer,
+      fallback: failed.size || transfer ? undefined : fallback,
+      worldFact: transfer ? "委托尚未确认，转账未执行。" : failed.size ? "部分操作未确认，请先检查当前状态。" : rawAssistantText || "还没有收到明确的行动结果。"
     };
   }
 
   async executeDeterministicFastTrack(utterance: string): Promise<GameOutcome> {
-    if (isBlackwallDiscussion(utterance)) return { ok: false, worldFact: "没有执行黑墙操作。" };
     const tools = new Map(
       createCyberpunkGameTools(this.options.bridge).map((tool) => [tool.name, tool])
     );
     const text = utterance.trim().toLowerCase();
 
     const intent = actionIntent(text);
+    if (intent.kind === "refuse") return { ok: false, worldFact: intent.reply, fallback: intent.reply };
+    if (intent.kind === "inspect" || intent.kind === "scan") {
+      const code = intent.kind === "scan" ? `
+        local radius = ${intent.radius}
+        local active = 0
+        for _, device in ipairs(capri.devices(radius)) do
+          if device:IsActive() then active = active + 1 end
+        end
+        return { hostiles = #capri.enemies(radius), civilians = #capri.civilians(radius), active = active }
+      ` : `return {
+        damage = capri.getTweak("Items.Preset_Borg4a_HauntedGun.dps"),
+        memory = capri.getTweak("Items.HauntedCyberdeck_Legendary.memory"),
+        capacity = capri.getTweak("Player.MaxCarryCapacity")
+      }`;
+      const result = await tools.get("cp2077_lua_codemode")!.invoke({ code, intentSummary: "只读扫描" });
+      if (!result.ok) return { ok: false, worldFact: "这次没能读到数据，没有执行改动。" };
+      const data = result.details.returnValue;
+      if (intent.kind === "scan") {
+        const scan = z.object({ hostiles: z.number(), civilians: z.number(), active: z.number() }).safeParse(data);
+        if (!scan.success) return { ok: false, worldFact: "附近目标的数量还没确认。" };
+        return { ok: true, worldFact: `${intent.radius} 米内有 ${scan.data.hostiles} 名敌人、${scan.data.civilians} 名平民、${scan.data.active} 台运作中的设备。` };
+      }
+      const stats = z.object({ damage: z.number().optional(), capacity: z.number().optional(), memory: z.number().optional() }).safeParse(data);
+      const readings = [
+        ...(intent.damage ? [["厄瑞玻斯每秒伤害", stats.data?.damage]] : []),
+        ...(intent.memory ? [["篇章内存", stats.data?.memory]] : []),
+        ...(intent.capacity ? [["负重上限", stats.data?.capacity]] : [])
+      ];
+      return {
+        ok: readings.every(([, value]) => value !== undefined),
+        worldFact: "只读检查，未更改数据。" + readings.map(([label, value]) => label + " " + (value ?? "未知")).join("，") + "。"
+      };
+    }
+    if (isBlackwallDiscussion(utterance)) return { ok: false, worldFact: "没有执行黑墙操作。" };
     if (intent.kind === "cancel") return { ok: false, worldFact: "已经取消，没有执行操作。" };
     if (intent.kind === "clarify") return { ok: false, worldFact: "金额未确认。要加或扣多少欧金？" };
     if (intent.kind === "money") return tools.get("cp2077_add_eddies")!.invoke({ amount: intent.amount });
@@ -174,17 +252,21 @@ export class PiGameAgent {
     if (intent.kind !== "steps") {
       return { ok: false, worldFact: "没能确认这条指令，没有执行动作。请分开说清楚。" };
     }
+    const refusal = intent.declinedLoop ? "想把自己的脑子卡死？我拒绝。" : "";
     const receipts: string[] = [];
     for (const step of intent.steps) {
       const outcome = await tools.get(step.tool)!.invoke(step.args);
       receipts.push(step.label + "，" + outcome.worldFact);
       if (!outcome.ok) {
-        const skipped = intent.steps.slice(receipts.length).map(pending => pending.label);
+        const skipped = intent.steps.slice(intent.steps.indexOf(step) + 1).map(pending => pending.label);
         if (skipped.length) receipts.push(skipped.join("、") + "未执行。");
-        return { ok: false, worldFact: receipts.join(" ") };
+        return { ok: false, worldFact: refusal + receipts.join(" "), fallback: refusal + step.label + "未确认，请检查现场。" };
       }
     }
-    return { ok: true, worldFact: receipts.join(" ") };
+    return {
+      ok: true, worldFact: refusal + receipts.join(" "),
+      fallback: refusal + "已收到" + intent.steps.map(step => step.label).join("、") + "的回执。"
+    };
   }
 
   dispose(): void {

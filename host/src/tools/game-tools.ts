@@ -11,7 +11,8 @@ import {
   type CodexCategory
 } from "../codex/cyberpunk-codex.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
-import { ANIMATION_STATES, type AnimationState } from "../schema/contracts.js";
+import type { z } from "zod";
+import { ANIMATION_STATES, type AnimationState, type LuaExecutionSchema } from "../schema/contracts.js";
 import { inspectAndInstrumentLuaCode } from "./lua-firewall.js";
 
 export const FORBIDDEN_HOST_SYSTEM_TOOLS = new Set([
@@ -107,7 +108,9 @@ function formatLogsPreview(logs: readonly string[], maxChars: number): string {
   return joined.length > maxChars ? `${joined.slice(0, maxChars - 3)}...` : joined;
 }
 
-export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescriptor[] {
+export type TurnLimits = Required<Pick<z.infer<typeof LuaExecutionSchema>, "nonlethal" | "separateTransfer">>;
+
+export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => TurnLimits | undefined): GameToolDescriptor[] {
   const specs: Array<{
     name: string;
     label: string;
@@ -200,6 +203,9 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
           resolveCodexIdOrDirect(itemQuery, "cyberware") ??
           resolveCodexIdOrDirect(itemQuery, "consumable") ??
           resolveCodexIdOrDirect(itemQuery, "weapon", "Items.");
+        if (resolved?.id.toLowerCase() === "items.money") {
+          return { ok: false, worldFact: "欧金不能作为装备写入背包。", details: { blocked: true } };
+        }
         if (!resolved) {
           return {
             ok: false,
@@ -265,6 +271,9 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
         amount: Type.Integer({ minimum: -1000000, maximum: 1000000, description: "Eurodollar delta" })
       }),
       handler: async (args) => {
+        if (limits?.()?.separateTransfer) {
+          return { ok: false, worldFact: "这笔转账由宿主单独确认，不能重复执行。", details: { blocked: true } };
+        }
         const amount = args.amount;
         if (typeof amount !== "number" || !Number.isSafeInteger(amount) || !amount || Math.abs(amount) > 1_000_000) {
           return { ok: false, worldFact: "金额未确认，请提供明确的欧金数量。", details: {} };
@@ -432,6 +441,9 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
       }),
       handler: async (args) => {
         await bridge.pollInputs(false);
+        if (limits?.()?.nonlethal) {
+          return { ok: false, worldFact: "宿主要求非致命处置，不能释放致命脉冲。", details: { blocked: true } };
+        }
         if (!bridge.settings.allowBlackwall) {
           return {
             ok: false,
@@ -541,6 +553,11 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
             ? args.intentSummary.trim()
             : undefined;
 
+        const activeLimits = limits?.();
+        if ((activeLimits?.nonlethal && /blackwall|HauntedBlackwallForceKill/i.test(code)) ||
+            (activeLimits?.separateTransfer && /addEddies|Items\.money/i.test(code))) {
+          return { ok: false, worldFact: "这段操作超出本轮许可，请保留非致命限制并跳过独立转账。", details: { blocked: true } };
+        }
         if (!bridge.settings.allowBlackwall && /\bcapri\s*[.:]\s*blackwall\b|HauntedBlackwallForceKill/i.test(code)) {
           return {
             ok: false,
@@ -566,6 +583,8 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
           "lua_exec",
           {
             code: fw.instrumentedCode,
+            ...(activeLimits?.nonlethal ? { nonlethal: true } : {}),
+            ...(activeLimits?.separateTransfer ? { separateTransfer: true } : {}),
             ...(intentSummary !== undefined ? { intentSummary } : {})
           },
           intentSummary
@@ -647,6 +666,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge): GameToolDescript
   return specs.map((spec) => {
     const piTool = defineTool({
       name: spec.name,
+      executionMode: "sequential",
       label: spec.label,
       description: spec.description,
       promptSnippet: `${spec.name}: ${spec.description}`,

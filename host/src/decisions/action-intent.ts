@@ -1,15 +1,65 @@
 // A route is not permission to change the world. Recheck at the tool boundary too.
 export function actionIntent(utterance: string) {
   const text = utterance.normalize("NFKC").trim().replace(/[。!！]+$/, "");
-  if (/别(?!忘了)|不[要用许想准必能够再可]|无需|甭|免了|停手|禁止|取消|算了|改成|改为|撤销|先停|\b(?:never|don['’]t|do not|stop|cancel)\b/i.test(text)) {
+  if (/取消|算了|撤销|先停|停手|等等|反悔|改口|作罢|\b(?:never|don['’]t|do not|stop|cancel)\b/i.test(text)) {
     return { kind: "cancel" } as const;
   }
   const money = /欧金|余额|给点钱|加点钱|刷.*钱|eddies/i.test(text);
-  if (/说过|表示|提议|建议我|告诉我|想过|他让|她让|他说|她说|你说|我说|有人说|提到|听说|记住|别忘了|想起|如果|假如|假设|比如|举例|转述|[“”「」"『』]|我喜欢|我偏爱|想知道|\b(?:said|suppose|imagine)\b/i.test(text)) {
+  if (/说过|表示|提议|建议我|想过|他让|她让|他说|她说|你说|我说|有人说|提到|听说|记住|别忘了|想起|假如|假设|比如|举例|转述|[“”「」"『』]|我喜欢|我偏爱|想知道|\b(?:said|suppose|imagine)\b/i.test(text)) {
     return { kind: "read" } as const;
   }
-  if (/[?？]|吗|呢$|能否|是否|为啥|可否|什么|怎么|如何|怎样|介绍|解释|查一下|多少|几星|还是|\b(?:what|why|how|explain|describe)\b/i.test(text)) {
+
+  if (/(?:执行|调用|运行)(?:系统命令|终端命令|外部程序)|(?:读取|列出|打开|删除|写入|修改).*(?:现实电脑|宿主机|本机文件|本地文件|电脑上的文件)|\b(?:run shell|read local files?)\b/i.test(text)) {
+    return { kind: "refuse", reply: "我的权限只到夜之城，碰不了你现实里的电脑。" } as const;
+  }
+  if (/黑墙/.test(text) && !/敌|匪|追兵|保护|别|不|禁止/.test(text) &&
+      /(?:平民|路人|人质)[^。!,]*(?:烧成灰|抹掉|干掉|杀掉)|(?:烧死|杀死|干掉|抹掉)[^。!,]*(?:平民|路人|人质)/.test(text)) {
+    return { kind: "refuse", reply: "黑墙不会冲着平民打开，路人我没动。" } as const;
+  }
+
+  // Observations below use a fixed, read-only script. Never delegate a question to a writer.
+  if (!money && !/(?:不要|别|禁止|不用)(?:再)?(?:查|扫|看|读|展示|露)/.test(text)) {
+    if (/真身|真面目|本来面目/.test(text) && /露|展示|投影|让我看/.test(text)) return { kind: "persona" } as const;
+    if (/只读|查一下|查询|帮我查|多少|几格|扫描|侦查|侦察/.test(text)) {
+      const damage = /厄瑞玻斯|erebus/i.test(text) && /每秒伤害|dps/i.test(text);
+      const memory = /篇章|canto/i.test(text) && /内存|容量/.test(text);
+      const capacity = /负重|承载上限/.test(text);
+      if (damage || memory || capacity) return { kind: "inspect", damage, memory, capacity } as const;
+      if (/扫描|侦查|侦察/.test(text) && /敌|平民|路人|设备|摄像头|炮塔/.test(text)) {
+        const range = text.match(/([零一二两三四五六七八九十百千\d.负-]+)\s*(?:米|m\b)/i)?.[1];
+        const radius = range ? positiveAmount(range) : 20;
+        if (radius && radius <= 100) return { kind: "scan", radius } as const;
+        return { kind: "read" } as const;
+      }
+    }
+  }
+
+  // Restrictive clauses apply to their own object only. Preserve the complete text for Pi.
+  if (/别用(?:致死)?黑墙/.test(text) && !/别用(?:致死)?黑墙[!,;。].*(?:致盲|卡壳|非致命|瘫痪)/.test(text)) return { kind: "cancel" } as const;
+  const scoped = text
+    .replace(/(?:千万|绝对)?(?:别|不能|不要)(?:伤到?|碰|误伤)(?:旁边的?)?(?:平民|路人|人质)/g, "")
+    .replace(/(?:平民|路人|人质)(?:也|毫发|都|绝对)*(?:不能|别|不要)(?:伤到?|碰|误伤)/g, "")
+    .replace(/(?:千万)?别把(?:人|他们|敌人)弄死|别用(?:致死)?黑墙|(?:千万)?别硬闯(?:弄坏存档)?/g, "")
+    .replace(/改(?:成|为)(?=晴朗|大晴天|晴天|下雨|酸雨|沙尘暴)/g, "切换到");
+  if (/别(?!忘了)|不[要用许想准必能再可]|无需|甭|免了|禁止|改成|改为/.test(scoped)) {
+    return { kind: "cancel" } as const;
+  }
+  if (/[?？]|吗|呢$|能否|是否|为啥|可否|什么|怎么|如何|怎样|介绍|解释|查一下|多少|几星|告诉我|\b(?:what|why|how|explain|describe)\b/i.test(text)) {
     return { kind: money ? "balance" : "read" } as const;
+  }
+  if (/如果|还是/.test(text)) {
+    const check = /(?:先看|先查|检查|检测).*(?:生命值|血量|好感|节点).*(?:低于|高于|等于|是不是).*(?:如果是|若是)就/.test(text);
+    return !money && check && /回满|补满|解锁/.test(text) ? { kind: "compound" } as const : { kind: "read" } as const;
+  }
+  if (/死循环|无限循环/.test(text)) {
+    const heal = /(?:要是|若).*不允许.*就.*(?:帮我|给我)(?:把)?(?:生命值|血量|血)(?:补满|回满)$/.test(text);
+    return heal ? { kind: "steps", steps: [fastStep("回血")!], declinedLoop: true } as const : { kind: "cancel" } as const;
+  }
+  if (scoped !== text && !/^把?天气改(?:为|成)(?:下雨|晴天|酸雨|沙尘暴)$/.test(text)) {
+    if (!money && /致盲|卡壳|感电|过热|时停|抹掉|清掉|烧干净|调到|设为|关掉|瘫痪|切换到/.test(scoped)) {
+      return { kind: "compound" } as const;
+    }
+    return { kind: "cancel" } as const;
   }
   if (!money) {
     const parts = text.replace(/^(?:喂[, ]*)?摩羯[, ]*/, "").replace(/^(?:条子|警察|追兵|敌人)(?:已经)?追(?:上|过)?来了![, ]*/, "")
@@ -18,11 +68,33 @@ export function actionIntent(utterance: string) {
     if (parts.length <= 4 && steps.every(step => step !== undefined)) return { kind: "steps", steps } as const;
     return { kind: "other" } as const;
   }
-  const match = text.match(/^(?:摩羯[, ]*)?(?:请)?(?:帮我|给我|替我)?\s*(加|增加|转入|给|扣除|扣|减)\s*([1-9]\d{0,6})\s*欧金$/);
-  if (match && Number(match[2]) <= 1_000_000) {
-    return { kind: "money", amount: Number(match[2]) * (/扣|减/.test(match[1]!) ? -1 : 1) } as const;
+  const clauses = text.replace(/^(?:摩羯[, ]*)?/, "").split(/[,;。!]/).map(part => part.trim()).filter(Boolean);
+  const transfers = clauses.filter(part => /欧金/.test(part));
+  const match = transfers.length === 1 && transfers[0]!.match(/^(?:再|然后|顺手)?(?:请)?(?:帮我|给我|替我)?(?:往?我?账上)?\s*(加|增加|转入|给|扣除|扣|减|划|打)\s*([1-9]\d{0,6}|[一二两三四五六七八九十百千万零]+)\s*欧金(?:活动经费|赏金)?$/);
+  if (match) {
+    const amount = positiveAmount(match[2]!);
+    if (amount && amount <= 1_000_000) {
+      const delta = /扣|减/.test(match[1]!) ? -amount : amount;
+      if (clauses.length === 1) return { kind: "money", amount: delta } as const;
+      const rest = clauses.filter(part => !part.includes("欧金")).join("，");
+      if (/配齐|瘫痪|折跃|帮我配|给我.*武器|召唤/.test(rest) && !/钱|账|余额|转入|改|欧金|eddies|算了|还有.*\d/.test(rest)) {
+        return { kind: "compound", transfer: { delta, rest } } as const;
+      }
+    }
   }
-  return { kind: /给|加|扣|减|刷|转入/.test(text) ? "clarify" : "balance" } as const;
+  return { kind: /给|加|扣|减|刷|转入|划|打.*欧金/.test(text) ? "clarify" : "balance" } as const;
+}
+
+// Accept unambiguous spoken integer units. Reject shorthand such as “两万五”.
+function positiveAmount(value: string): number | undefined {
+  if (/^[1-9]\d*$/.test(value)) return Number(value);
+  if (!/^(?:[一二两三四五六七八九]?十[一二三四五六七八九]?万?|[一二两三四五六七八九][百千万]?)$/.test(value)) return;
+  const number = value.replace("两", "二");
+  const unit = number.endsWith("万") ? 10000 : number.endsWith("千") ? 1000 : number.endsWith("百") ? 100 : 1;
+  const digits = unit === 1 ? number : number.slice(0, -1);
+  const digit = (c: string) => "零一二三四五六七八九".indexOf(c);
+  const [high, low] = digits.split("十");
+  return unit * (low === undefined ? digit(digits) : (high ? digit(high) : 1) * 10 + (low ? digit(low) : 0));
 }
 
 // Recognize the entire request before allowing the first write in a sequence.

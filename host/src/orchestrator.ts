@@ -30,6 +30,9 @@ export interface CapricornOrchestratorOptions {
   decisionModel?: string;
   agentModel?: string;
   enableNativeAudio?: boolean;
+  transcriptReplay?: "openai" | "magpie-openai";
+  onRoute?: (route: string, source: string) => void;
+  onDecisionResponse?: (status: number, elapsedMs: number) => void;
   offlineSimulateIpc?: boolean;
   proxyProbeDeps?: SystemProxyProbeDeps;
   voiceBackend?: OnnxVoiceBackend;
@@ -84,11 +87,23 @@ export class CapricornOrchestrator {
       offlineSimulate: options.offlineSimulateIpc ?? false
     });
     this.memoryStore = new ConversationMemoryStore(path.join(options.runtimeDir, "memories.json"));
+    const magpie = options.transcriptReplay === "magpie-openai";
+    const apiKey = magpie ? "magpie-capricorn-l3" : options.openAiApiKey;
     this.decisionRouter = new OpenAiDecisionRouter({
-      apiKey: options.openAiApiKey,
-      baseUrl: options.openAiHttpBaseUrl,
-      model: options.decisionModel ?? "gpt-6-luna",
-      fetchFn: (url, init) => this.proxyController.fetch(url, init),
+      apiKey,
+      baseUrl: magpie ? "http://127.0.0.1:3425" : options.openAiHttpBaseUrl,
+      model: magpie ? "openai/gpt-6-luna" : options.decisionModel ?? "gpt-6-luna",
+      fetchFn: async (url, init) => {
+        const start = performance.now();
+        try {
+          const response = await this.proxyController.fetch(url, init);
+          options.onDecisionResponse?.(response.status, Math.round(performance.now() - start));
+          return response;
+        } catch (error) {
+          options.onDecisionResponse?.(0, Math.round(performance.now() - start));
+          throw error;
+        }
+      },
       allowSwarmEyes: () => this.bridge.settings.allowSwarmEyes,
       allowBlackwall: () => this.bridge.settings.allowBlackwall
     });
@@ -96,7 +111,9 @@ export class CapricornOrchestrator {
       runtimeDir: options.runtimeDir,
       bridge: this.bridge,
       decisionRouter: this.decisionRouter,
-      openAiApiKey: options.openAiApiKey,
+      openAiApiKey: apiKey,
+      magpieReplay: magpie,
+      traceTools: Boolean(options.transcriptReplay),
       openAiModelId: options.agentModel ?? "gpt-6.2-sol"
     });
     this.relicDsp = new RelicVoiceDsp(24000);
@@ -213,7 +230,7 @@ export class CapricornOrchestrator {
       this.proxyController.summaryBadge
     );
 
-    if (this.options.openAiApiKey && initial.settings.enabled) {
+    if (!this.options.transcriptReplay && this.options.openAiApiKey && initial.settings.enabled) {
       await this.connectLiveSession();
     }
 
@@ -299,7 +316,7 @@ export class CapricornOrchestrator {
       this.interruptPlayback();
     }
     await this.refreshHud(enabledChanged || cleared);
-    if ((proxyUpdate.changed || voiceChanged || enabledChanged || cleared || (settings.enabled && Date.now() >= this.retryAt)) && this.options.openAiApiKey) {
+    if (!this.options.transcriptReplay && (proxyUpdate.changed || voiceChanged || enabledChanged || cleared || (settings.enabled && Date.now() >= this.retryAt)) && this.options.openAiApiKey) {
       if (settings.enabled) {
         await this.connectLiveSession();
       } else {
@@ -400,7 +417,17 @@ export class CapricornOrchestrator {
     }
     const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry);
     if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return cancelled;
+    this.options.onRoute?.(decision.route, decision.source);
     const intent = actionIntent(utterance);
+    if (intent.kind === "persona") {
+      const reveal = this.bridge.settings.allowSwarmEyes;
+      this.activeVoiceMood = reveal ? "swarm_eyes" : "teasing";
+      this.activeGlitchLevel = reveal ? 2 : 0;
+      const reply = reveal
+        ? "看清了吗？荒坂用灵魂杀手切碎的那些意识，都在这双眼睛后面。现在，咱们共用一颗脑子。"
+        : "真身投影关着呢。荒坂把一群意识缝进这枚芯片，现在你脑子里住着我们。";
+      return this.presentLocal({ ok: true, reply }, delegationId, this.activeVoiceMood);
+    }
     const chat = decision.route === "chat_only" &&
       (intent.kind === "other" || (delegationId === null && (intent.kind === "read" || intent.kind === "cancel")));
     if (chat && !this.liveClient?.isReady) {
@@ -435,14 +462,15 @@ export class CapricornOrchestrator {
       return { result: "accepted", reply: "" };
     }
 
-    const outcome =
-      intent.kind !== "other" || decision.source === "local-fallback" || decision.route === "fast_action"
-        ? await this.piAgent.executeDeterministicFastTrack(utterance)
-        : await this.piAgent.executePlayerIntent(utterance);
+    const useAgent = decision.source === "openai-decisions" && decision.route !== "chat_only" &&
+      (intent.kind === "compound" || (intent.kind === "other" && decision.route === "pi_agent"));
+    const outcome = useAgent
+      ? await this.piAgent.executePlayerIntent(utterance, () => this.turn === turn && this.running && this.bridge.settings.enabled)
+      : await this.piAgent.executeDeterministicFastTrack(utterance);
 
     const receipt: TurnReceipt = {
       result: outcome.ok ? "accepted" : "failed",
-      reply: await this.decisionRouter.isolateWorldOutcome(outcome.worldFact, "还没有收到明确的行动结果。")
+      reply: await this.decisionRouter.isolateWorldOutcome(outcome.worldFact, outcome.fallback ?? "还没有收到明确的行动结果。")
     };
 
     if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return receipt;
@@ -460,10 +488,10 @@ export class CapricornOrchestrator {
     return receipt;
   }
 
-  private async presentLocal(response: { ok: boolean; reply: string }, delegationId: string | null): Promise<TurnReceipt> {
+  private async presentLocal(response: { ok: boolean; reply: string }, delegationId: string | null, animation: AnimationState = "idle"): Promise<TurnReceipt> {
     if (this.running && this.bridge.settings.enabled) {
       await this.showActivity({
-        animation: "idle", glitchLevel: 0, speaker: "capri",
+        animation, glitchLevel: animation === "swarm_eyes" ? 2 : 0, speaker: "capri",
         captionPrimary: response.reply, captionSecondary: ""
       }, 6000);
       this.liveClient?.appendCommentary(response.reply, delegationId);
@@ -494,7 +522,7 @@ export class CapricornOrchestrator {
   }
 
   private async connectLiveSession(): Promise<void> {
-    if (!this.options.openAiApiKey) return;
+    if (this.options.transcriptReplay || !this.options.openAiApiKey) return;
     this.retryAt = Number.POSITIVE_INFINITY;
     this.turn += 1;
     this.interruptPlayback();

@@ -112,9 +112,10 @@ describe("PersonaIsolationGate & OpenAiDecisionRouter", () => {
         return new Response(
           JSON.stringify({
             answers: [
-              { name: "route", type: "choice", choice: "pi_agent" },
+              { name: "route", type: "choice", choice: "pi_agent", confidence: 0.9,
+                probabilities: [{ value: "pi_agent", probability: 0.95 }, { value: "chat_only", probability: 0.05 }] },
               { name: "animation", type: "choice", choice: "swarm_eyes" },
-              { name: "glitch_level", type: "score", score: 2.1 },
+              { name: "glitch_level", type: "score", score: 2.1, probabilities: [{ label: "unstable", value: 2, probability: 0.9 }] },
               { name: "memory_category", type: "choice", choice: "preference" }
             ]
           }),
@@ -125,13 +126,35 @@ describe("PersonaIsolationGate & OpenAiDecisionRouter", () => {
 
     const telemetry = PlayerTelemetrySchema.parse({ inGame: true, inCombat: true, health: 120, maxHealth: 200 });
     const decision = await router.evaluateTurn("我最喜欢用武士刀砍荒坂特工，给我配一把", telemetry);
-    expect(calls.length).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      model: "gpt-6-luna",
+      input: [{ role: "user", content: [
+        { type: "input_text", text: expect.any(String) },
+        { type: "input_text", text: expect.stringContaining('"healthRatio":0.6') }
+      ] }],
+      questions: [
+        { choices: [{ value: "chat_only" }, { value: "fast_action" }, { value: "pi_agent" }] },
+        { choices: expect.arrayContaining([{ value: "thinking" }]) },
+        { levels: [{ label: "calm" }, { label: "subtle" }, { label: "unstable" }, { label: "overload" }] },
+        { choices: expect.arrayContaining([{ value: "preference" }]) }
+      ]
+    });
     expect(decision.source).toBe("openai-decisions");
     expect(decision.route).toBe("pi_agent");
     // swarm_eyes was disallowed by setting, so router must clamp to safe combat fallback!
     expect(decision.animation).not.toBe("swarm_eyes");
     expect(decision.memoryCategory).toBe("preference");
   });
+});
+
+it("does not count missing, refused or invalid route choices as an online classification", async () => {
+  for (const answers of [[], [{ name: "route", type: "refusal" }], [{ name: "route", type: "choice", choice: "other" }]]) {
+    const router = new OpenAiDecisionRouter({
+      apiKey: "unit", fetchFn: async () => Response.json({ answers })
+    });
+    expect((await router.evaluateTurn("补血")).source).toBe("local-fallback");
+  }
 });
 
 describe("ConversationMemoryStore", () => {
