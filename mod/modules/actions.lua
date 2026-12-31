@@ -345,6 +345,8 @@ function M.execute(action, args, command)
 
     if action == "lua_exec" then
         local opts = {
+            nonlethal = args.nonlethal == true,
+            separateTransfer = args.separateTransfer == true,
             maxSteps = tonumber(args.maxSteps) or 50000
         }
         if type(args.allowlistedQuestFacts) == "table" then

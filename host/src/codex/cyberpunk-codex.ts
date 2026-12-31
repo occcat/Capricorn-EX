@@ -239,6 +239,10 @@ export function searchCyberpunkCodex(query: string, category?: CodexCategory): C
       entry.nameEn.toLowerCase() === normalized ||
       entry.id.toLowerCase() === normalized;
     if (exactAlias) return [{ entry, score: 100 }];
+    if (entry.nameZh.length >= 2 && normalized.includes(entry.nameZh)) return [{ entry, score: 95 }];
+    const specific = entry.aliases.filter(alias => alias.length >= 2 &&
+      normalized.includes(alias.toLowerCase())).map(alias => alias.length);
+    if (specific.length) return [{ entry, score: 60 + Math.min(30, Math.max(...specific)) }];
     const hit =
       haystack.includes(normalized) ||
       entry.aliases.some((alias) => normalized.includes(alias.toLowerCase()));

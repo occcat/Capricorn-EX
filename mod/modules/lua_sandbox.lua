@@ -456,7 +456,9 @@ local function disableDevice(dev)
     return touched
 end
 
-local function createCapriApi(logs, allowlistedFacts, scan)
+local function createCapriApi(logs, allowlistedFacts, scan, limits)
+    local nonlethal = limits and limits.nonlethal
+    local separateTransfer = limits and limits.separateTransfer
     local capri = {}
 
     function capri.log(...)
@@ -647,7 +649,7 @@ local function createCapriApi(logs, allowlistedFacts, scan)
             return false
         end
         if effectId:lower():find("hauntedblackwallforcekill", 1, true) and
-            (not config.values.allowBlackwall or not isEntityHostile(targetOrId) or isEntityDead(targetOrId)) then
+            (nonlethal or not config.values.allowBlackwall or not isEntityHostile(targetOrId) or isEntityDead(targetOrId)) then
             return false
         end
         if not Game or type(Game.GetStatusEffectSystem) ~= "function" then
@@ -672,7 +674,7 @@ local function createCapriApi(logs, allowlistedFacts, scan)
     end
 
     function capri.blackwall(targetOrRadius)
-        if not config.values.allowBlackwall then return 0 end
+        if nonlethal or not config.values.allowBlackwall then return 0 end
         if targetOrRadius == nil or type(targetOrRadius) == "number" then
             local radius = tonumber(targetOrRadius) or 20
             local hostiles = capri.enemies(radius)
@@ -730,6 +732,7 @@ local function createCapriApi(logs, allowlistedFacts, scan)
             return false
         end
         local clamped = math.max(0, math.min(100, tonumber(pct) or 100))
+        if nonlethal and clamped <= 0 then return false end
         local player = capri.player()
         local ok = pcall(function()
             local pools = Game.GetStatPoolsSystem()
@@ -819,6 +822,7 @@ local function createCapriApi(logs, allowlistedFacts, scan)
 
     function capri.giveItem(itemId, qty)
         local id = tostring(itemId or "")
+        if separateTransfer and id:lower() == "items.money" then return false end
         if id == "" or not Game or type(Game.AddToInventory) ~= "function" then
             return false
         end
@@ -830,6 +834,7 @@ local function createCapriApi(logs, allowlistedFacts, scan)
     end
 
     function capri.addEddies(amount)
+        if separateTransfer then return false end
         local delta = math.floor(tonumber(amount) or 0)
         if not Game then
             return false
@@ -1209,7 +1214,8 @@ function M.eval(instrumentedCode, options)
         }
     end
 
-    local wrappedSource = SHADOW_PREAMBLE .. instrumentedCode .. "\nend"
+    local restricted = options and (options.nonlethal or options.separateTransfer)
+    local wrappedSource = SHADOW_PREAMBLE .. (restricted and "local Game = nil;\n" or "") .. instrumentedCode .. "\nend"
     local factory, compileErr = compiler(wrappedSource, "=@capricorn_codemode")
     if not factory then
         local errMsg = tostring(compileErr or "Lua syntax error")
@@ -1240,7 +1246,7 @@ function M.eval(instrumentedCode, options)
         }
     end
 
-    local capri = createCapriApi(logs, allowlistedFacts)
+    local capri = createCapriApi(logs, allowlistedFacts, nil, options)
     local outcome = packPcall(pcall(sandboxFn, __capri_tick, capri, capri.log))
     if not outcome[1] then
         local errMsg = tostring(outcome[2] or "Unknown Lua runtime error")

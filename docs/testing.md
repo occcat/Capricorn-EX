@@ -37,6 +37,7 @@ flowchart TB
 | `host/test/cet-headless.test.ts` | L1 | `HeadlessCetSimulator` LuaJIT 2.1 启动、`LuaSandbox.cpp` 安全边界、Native Settings、遥测事件与 RED4 动作执行 |
 | `host/test/blackwall-lua-codemode.test.ts` | L0 / L1 | 黑墙词法防火墙全规则、黑墙不朽三件套、`cp2077_blackwall_pulse` 平民零误伤、`cp2077_lua_codemode` 复合连招与 50,000 步熔断 |
 | `host/test/skill-over-mcp.test.ts` | L1 / L2 | Profile B 原生 Skill Over MCP 全链路（`instructions` / `skill://` / `prompts/*` / `cp2077_read_skill`）、Profile A 对照隔离，以及 `HeadlessCetSimulator` 下 `allowBlackwall = false` 防绕过拦截与 `recoveryHint` 自愈 |
+| `host/test/voice-replay.test.ts` | L1 / L2 | 语音转写意图、动态只读查询、非致命限制、欧金独立确认与回执过滤，使用本地模型桩和真实 LuaJIT |
 | `host/test/live-orchestrator-e2e.test.ts` | L2 | Fake GPT-Live WebSocket + Decisions HTTP + CET IPC 全双工语音编排端到端闭环 |
 
 常用命令（在 `host/` 目录下执行）：
@@ -66,7 +67,19 @@ npm run build && npm run benchmark:ab
 
 ### 内嵌 Pi 与语音委托回放
 
-`npm run benchmark:voice` 直接从语音委托的转写入口依次回放 24 个历史场景和 3 个独立余额场景。每场使用独立 LuaJIT 世界，按实际世界与 HUD 判分。默认关闭网络，历史场景展示本地降级覆盖范围，不以离线规则替代模型评分。新增余额场景失败会令命令失败。显式配置密钥和 `CAPRICORN_LIVE_SMOKE=1` 后再传 `-- --live` 才会连接官方服务并对全部场景设门禁。输出区分入口和运行模式，列出 Pi 所选模型、调用量、重试、令牌与耗时。转写回放不评估麦克风识别率或实际听感。
+在 `host/` 下执行 `npm run benchmark:voice`，从转写入口回放 24 个历史场景和 3 个余额场景，每场使用独立的 LuaJIT 世界。默认离线执行，历史场景只报告本地降级覆盖率，余额组任何一场失败都会返回非零退出码。
+
+L3 需要显式开启付费调用。在 Magpie 中启用 OpenAI 按量计费供应商，确认其上游为 `api.openai.com`。以下命令只使用本机网关和命名客户端 `capricorn-l3`，无需把供应商密钥复制给项目。也可设置 `OPENAI_API_KEY` 并省略 `--magpie` 直连官方服务。
+
+```bash
+# 全量复跑，标准错误逐场输出 JSON，标准输出按历史组和余额组分别汇总
+CAPRICORN_LIVE_SMOKE=1 npm run --silent benchmark:voice -- --live --magpie 2>voice.ndjson
+
+# 只复测指定场景
+CAPRICORN_LIVE_SMOKE=1 npm run --silent benchmark:voice -- --live --magpie --ids=S02,S18,H01
+```
+
+在线回放按每批至多三场执行，游戏状态、HUD、回答或在线请求校验失败会令命令失败。S08 在请求前验证黑墙开关，预期由本地拒绝。区分 Pi 已选模型和实际推理时应结合令牌及网关用量记录，工具轨迹仅统计 Pi 调用。回放跳过 GPT-Live 音频会话，不衡量麦克风识别、实际听感或 Windows 实机表现。详见[本轮评测](l3-voice-evaluation.md)。
 
 ### 战术预案试玩
 
