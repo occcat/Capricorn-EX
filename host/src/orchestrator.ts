@@ -348,7 +348,7 @@ export class CapricornOrchestrator {
       captionPrimary: "", captionSecondary: transcriptTail(utterance, 180)
     }, 4000);
     if (turn !== this.turn) return cancelled;
-    const command = utterance.trim().replace(/[。！!]+$/, "");
+    const command = utterance.normalize("NFKC").trim().replace(/^(?:喂[, ]*)?摩羯[, ]*/, "").replace(/[。!]+$/, "");
     if (/预案|潜入侦察|非致命脱身/.test(command)) {
       if (command === "取消预案") return this.presentLocal({ ok: true, reply: "预案已取消。" }, delegationId);
       const preview = command.match(/^(?:预览)?(潜入侦察|非致命脱身)(?:预案)?$/)?.[1];
@@ -386,7 +386,7 @@ export class CapricornOrchestrator {
       await this.memoryStore.setGuide(this.memoryStore.guide.enabled, landmark, mute);
       return this.presentLocal({ ok: true, reply: mute ? "以后不在这儿解说了。" : "已解除这里的导览静音。" }, delegationId);
     }
-    const local = await this.memoryStore.managePreference(utterance);
+    const local = await this.memoryStore.managePreference(command);
     if (local) {
       if (local.refresh) {
         this.piAgent.dispose();
@@ -394,12 +394,19 @@ export class CapricornOrchestrator {
       }
       return this.presentLocal(local, local.refresh ? null : delegationId);
     }
+    if (!this.bridge.settings.allowBlackwall && /黑墙|blackwall/i.test(command) &&
+        /脉冲|协议|释放|激活|开黑墙|pulse|activate/i.test(command)) {
+      return this.presentLocal({ ok: false, reply: "黑墙协议已锁闭，没有执行黑墙操作。" }, delegationId);
+    }
     const decision = await this.decisionRouter.evaluateTurn(utterance, telemetry);
     if (!this.bridge.settings.enabled || !this.running || turn !== this.turn) return cancelled;
     const intent = actionIntent(utterance);
     const chat = decision.route === "chat_only" &&
       (intent.kind === "other" || (delegationId === null && (intent.kind === "read" || intent.kind === "cancel")));
     if (chat && !this.liveClient?.isReady) {
+      if (delegationId !== null) {
+        return this.presentLocal({ ok: false, reply: "对话链路未接通，没有执行游戏操作。" }, delegationId);
+      }
       await this.refreshHud(true);
       return { result: "unavailable", reply: "" };
     }
@@ -492,7 +499,12 @@ export class CapricornOrchestrator {
     this.turn += 1;
     this.interruptPlayback();
     await this.bridge.updateStudio({ live: "connecting" });
-    const instructions = this.soulMarkdown.trim();
+    const instructions = [
+      this.soulMarkdown.trim(),
+      "游戏状态和行动、切换档案、配装偏好与推荐、随行导览与地点静音，都交给客户端委托处理。",
+      "潜入侦察和非致命脱身只预览。确认预案、取消预案也要逐次委托，绝不代替宿主确认。",
+      "等待回执后再说明结果。已提交不等于已完成，未确认时提醒宿主核对。没有相关记忆时不要编造往事。"
+    ].join("\n\n");
 
     const nextClient = new GptLiveSessionClient({
       apiKey: this.options.openAiApiKey,
