@@ -4,6 +4,7 @@ import { PiGameAgent } from "./agent/pi-game-agent.js";
 import { actionIntent } from "./decisions/action-intent.js";
 import { OpenAiDecisionRouter } from "./decisions/openai-decisions.js";
 import { CetIpcBridge } from "./ipc/cet-ipc-bridge.js";
+import { LandmarkGuide } from "./live/landmark-guide.js";
 import { ChatterPolicy } from "./live/chatter-policy.js";
 import { GptLiveSessionClient, transcriptTail } from "./live/gpt-live-client.js";
 import {
@@ -66,6 +67,7 @@ export class CapricornOrchestrator {
   private turn = 0;
   private soulMarkdown = "";
   private lastTextPromptNonce = 0;
+  private readonly guide = new LandmarkGuide();
   private readonly chatter = new ChatterPolicy();
   private lastConfiguredVoice = "";
   private lastEnabledState = true;
@@ -322,7 +324,7 @@ export class CapricornOrchestrator {
     }
 
     if (this.bridge.settings.enabled) {
-      this.handleGameEvents(polled.newEvents, settings.proactiveChatter);
+      await this.handleGameEvents(polled.newEvents, settings.proactiveChatter);
     }
   }
 
@@ -369,6 +371,20 @@ export class CapricornOrchestrator {
         this.preview = { preset, id: outcome.commandId, expires, world: outcome.modSession, blackwall: state.settings.allowBlackwall };
       }
       return this.presentLocal({ ok: outcome.ok, reply: outcome.worldFact }, delegationId);
+    }
+    if (command === "开启随行导览" || command === "关闭随行导览") {
+      const enabled = command === "开启随行导览";
+      await this.memoryStore.setGuide(enabled);
+      const reply = !enabled ? "随行导览已关闭。" : this.bridge.settings.proactiveChatter === "off"
+        ? "导览已开启，主动发言关闭期间保持安静。" : "随行导览已开启，到来生酒吧或老维诊所附近停一会儿吧。";
+      return this.presentLocal({ ok: true, reply }, delegationId);
+    }
+    if (command === "这儿以后别说" || command === "恢复这里的导览") {
+      const landmark = this.guide.location(telemetry);
+      if (!landmark) return this.presentLocal({ ok: false, reply: "无法确认当前位置，导览设置未变。" }, delegationId);
+      const mute = command === "这儿以后别说";
+      await this.memoryStore.setGuide(this.memoryStore.guide.enabled, landmark, mute);
+      return this.presentLocal({ ok: true, reply: mute ? "以后不在这儿解说了。" : "已解除这里的导览静音。" }, delegationId);
     }
     const local = await this.memoryStore.managePreference(utterance);
     if (local) {
@@ -556,11 +572,19 @@ export class CapricornOrchestrator {
     void this.bridge.updateHud({ statusBadge: "RELIC LINK GLITCH" });
   }
 
-  private handleGameEvents(events: readonly GameEvent[], chatterLevel: ChatterLevel): void {
+  private async handleGameEvents(events: readonly GameEvent[], chatterLevel: ChatterLevel): Promise<void> {
     const quiet = this.pttDown || !this.liveClient?.isReady ||
       (this.bridge.currentHud.speaker === "player" && Date.now() < this.motionUntilMs);
     const latest = this.chatter.select(events, this.bridge.telemetry, chatterLevel, quiet);
-    if (!latest) return;
+    if (!latest) {
+      const busy = this.pttDown || Date.now() < this.motionUntilMs || !this.chatter.canSpeak(chatterLevel);
+      const message = this.guide.select(this.bridge.telemetry, this.memoryStore.profile, this.memoryStore.guide, busy);
+      if (!message) return;
+      this.chatter.recordNormal();
+      await this.showActivity({ speaker: "capri", animation: "idle", captionPrimary: message, captionSecondary: "" }, 5000);
+      this.liveClient?.appendCommentary("只说这一句地点介绍，不补充任务或剧情。" + message, null);
+      return;
+    }
     const summary = formatGameEventFact(latest);
     if (latest.kind === "vehicle_enter") {
       this.liveClient?.appendThinking(summary, null);

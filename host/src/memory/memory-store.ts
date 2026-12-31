@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { MemoryCategory } from "../decisions/openai-decisions.js";
+import { GuideSettingsSchema, type LandmarkId } from "../schema/contracts.js";
 
 const Profile = z.enum(["A", "B", "C"]);
 const Weapon = z.enum(["刀", "枪"]);
@@ -24,6 +25,7 @@ const MemoryFileSchema = z.object({
   version: z.literal(1),
   profile: Profile.default("A"),
   loadouts: Loadouts.default({}),
+  guides: z.record(Profile, GuideSettingsSchema).default({}),
   lastClearNonce: z.number().int().nonnegative().default(0),
   entries: z.array(StoredMemoryEntrySchema).default([])
 });
@@ -32,6 +34,7 @@ export class ConversationMemoryStore {
   private readonly filePath: string;
   private active: z.infer<typeof Profile> = "A";
   private loadouts: z.infer<typeof Loadouts> = {};
+  private guides: z.infer<typeof MemoryFileSchema>["guides"] = {};
   private temporary?: z.infer<typeof Weapon>;
   private writes = Promise.resolve();
   private loaded = false;
@@ -50,6 +53,7 @@ export class ConversationMemoryStore {
       const parsed = MemoryFileSchema.safeParse(JSON.parse(raw));
       if (!parsed.success) return;
       this.active = parsed.data.profile;
+      this.guides = parsed.data.guides;
       this.loadouts = parsed.data.loadouts;
       this.lastClearNonce = parsed.data.lastClearNonce;
       this.entries = parsed.data.entries;
@@ -64,6 +68,18 @@ export class ConversationMemoryStore {
 
   get profile() {
     return this.active;
+  }
+
+  get guide() {
+    return this.guides[this.active] ?? { enabled: false, muted: [] };
+  }
+
+  async setGuide(enabled: boolean, landmark?: LandmarkId, mute = true) {
+    await this.load();
+    const muted = this.guide.muted.filter(id => id !== landmark);
+    if (landmark && mute) muted.push(landmark);
+    this.guides[this.active] = { enabled, muted };
+    await this.persist();
   }
 
   private get loadout() {
@@ -177,7 +193,7 @@ export class ConversationMemoryStore {
   }
 
   private async persist(lastClearNonce = this.lastClearNonce, entries = this.entries, loadouts = this.loadouts): Promise<void> {
-    const content = JSON.stringify({ version: 1, profile: this.active, loadouts, lastClearNonce, entries }, null, 2);
+    const content = JSON.stringify({ version: 1, profile: this.active, guides: this.guides, loadouts, lastClearNonce, entries }, null, 2);
     const write = this.writes.then(() => this.writeFile(content));
     this.writes = write.catch(() => undefined);
     return write;

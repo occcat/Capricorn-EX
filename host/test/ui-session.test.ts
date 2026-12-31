@@ -186,6 +186,7 @@ describe("Host and Studio feedback over real CET files", () => {
     const sessions: string[] = [];
     const events: string[] = [];
     const thoughts: string[] = [];
+    const commentary: string[] = [];
     const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     cleanup.push(() => new Promise<void>((resolve) => wss.close(() => resolve())));
     await new Promise<void>((resolve) => wss.once("listening", resolve));
@@ -195,6 +196,7 @@ describe("Host and Studio feedback over real CET files", () => {
       socket.on("message", (frame) => {
         const event = JSON.parse(frame.toString()) as { type: string };
         events.push(event.type);
+        if (event.type === "session.commentary.append") commentary.push(frame.toString());
         if (event.type === "session.thinking.append") thoughts.push(frame.toString());
         if (event.type === "session.start") {
           sessions.push(frame.toString());
@@ -218,7 +220,7 @@ describe("Host and Studio feedback over real CET files", () => {
       if (!socket) throw new Error("No active session");
       socket.send(JSON.stringify({ type: `session.${type}.delta`, delta: text }));
     };
-    return { orchestrator, sessions, events, thoughts, delta, wss };
+    return { orchestrator, sessions, events, thoughts, commentary, delta, wss };
   }
 
   it("recovers an unexpected close and ignores redelivered delegation IDs", async () => {
@@ -326,6 +328,39 @@ describe("Host and Studio feedback over real CET files", () => {
     expect(live.sessions.at(-1)).not.toMatch(/偏爱[枪刀]|私人约定/);
     expect(await say("切换档案 B")).toContain("偏爱枪");
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("guides only after opt-in, sends one fact and persists local mutes without dispatching game actions", async () => {
+    const h = await setup();
+    const live = await loopback(h.sim);
+    const host = live.orchestrator;
+    await host.start();
+    const dispatch = vi.spyOn(host.bridge, "dispatchAction");
+    const say = (message: string) => host.handleUserUtterance(message, null);
+    expect(host.memoryStore.guide.enabled).toBe(false);
+    expect(await say("这儿以后别说")).toContain("未变");
+    expect(await say("开启随行导览")).toContain("已开启");
+    const start = Date.now() + 10_000;
+    const clock = vi.spyOn(Date, "now");
+    for (let i = 0; i <= 8; i++) {
+      const timestampMs = start + i * 1000;
+      clock.mockReturnValue(timestampMs);
+      await writeFile(path.join(h.sim.ipcDir, "telemetry.json"), JSON.stringify({
+        inGame: true, modSession: "landmark-test", timestampMs, position: { x: -1425.2, y: 1034.6, z: 16.9 }
+      }));
+      await host.tick();
+    }
+    expect(host.bridge.currentHud.captionPrimary).toContain("常在这儿碰头");
+    await vi.waitFor(() => expect(live.commentary.filter(line => line.includes("常在这儿碰头"))).toHaveLength(1));
+    expect(await say("这儿以后别说")).toContain("不在这儿");
+    clock.mockRestore();
+    const disk = new ConversationMemoryStore(path.join(h.sim.dataDir, "memories.json"));
+    await disk.load();
+    expect(disk.guide).toEqual({ enabled: true, muted: ["landmark.afterlife"] });
+    await disk.managePreference("切换档案 B");
+    expect(disk.guide).toEqual({ enabled: false, muted: [] });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect((await h.snapshot()).commands).toEqual([]);
   });
 
   it("clears memory before the first Live handshake and refreshes an open session on wipe", async () => {
