@@ -5,6 +5,7 @@ function defineTool<T extends ToolDefinition>(tool: T): T {
 }
 import { Type, type TSchema } from "typebox";
 import {
+  CYBERPUNK_CODEX,
   SAFE_QUEST_FACTS,
   resolveCodexIdOrDirect,
   searchCyberpunkCodex,
@@ -109,7 +110,8 @@ function formatLogsPreview(logs: readonly string[], maxChars: number): string {
   return joined.length > maxChars ? `${joined.slice(0, maxChars - 3)}...` : joined;
 }
 
-export type TurnLimits = Required<Pick<z.infer<typeof LuaExecutionSchema>, "nonlethal" | "separateTransfer">> & {
+type LuaLimits = z.infer<typeof LuaExecutionSchema>;
+export type TurnLimits = Required<Pick<LuaLimits, "nonlethal" | "separateTransfer">> & Pick<LuaLimits, "hostileRadius"> & {
   requiredTactics?: readonly TacticalCall["kind"][];
   singleWeapon?: { id: string; used: boolean };
 };
@@ -130,6 +132,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
       handler: async () => {
         const polled = await bridge.pollInputs(false);
         const t = polled.telemetry;
+        const weapon = CYBERPUNK_CODEX.find(entry => entry.category === "weapon" && entry.id === t.activeWeapon);
         const protocolSwitches = {
           allowBlackwall: polled.settings.allowBlackwall,
           enableLuaCodeMode: polled.settings.enableLuaCodeMode
@@ -143,7 +146,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
         }
         const lockSuffix = lockNotes.length > 0 ? `（协议锁状态：${lockNotes.join("；")}）` : "";
         const fact = t.inGame
-          ? `宿主当前位于${t.district}，生命值 ${Math.round(t.health)}/${Math.round(t.maxHealth)}，欧金 ${t.eddies}，通缉 ${t.wantedStars} 星，${t.inCombat ? "正处于交火战斗中" : "处于非战斗状态"}，手持${t.activeWeapon}${t.inVehicle ? `，正在驾驶${t.vehicleName || "载具"}` : ""}。${lockSuffix}`
+          ? `宿主当前位于${t.district}，生命值 ${Math.round(t.health)}/${Math.round(t.maxHealth)}，欧金 ${t.eddies}，通缉 ${t.wantedStars} 星，${t.inCombat ? "正处于交火战斗中" : "处于非战斗状态"}${weapon ? `，手持「${weapon.nameZh}」` : ""}${t.inVehicle ? `，正在驾驶${t.vehicleName || "载具"}` : ""}。${lockSuffix}`
           : `宿主尚未载入夜之城存档或正停留在主菜单。${lockSuffix}`;
         return { ok: true, worldFact: fact, details: { telemetry: t, protocolSwitches } };
       }
@@ -465,8 +468,12 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
       }),
       handler: async (args) => {
         await bridge.pollInputs(false);
-        if (limits?.()?.nonlethal) {
+        const activeLimits = limits?.();
+        if (activeLimits?.nonlethal) {
           return { ok: false, worldFact: "宿主要求非致命处置，不能释放致命脉冲。", details: { blocked: true } };
+        }
+        if (activeLimits?.hostileRadius !== undefined) {
+          return { ok: false, worldFact: "宿主指定了近处目标并要求保留远处人员，不能使用无差别范围脉冲。", details: { blocked: true } };
         }
         if (!bridge.settings.allowBlackwall) {
           return {
@@ -611,6 +618,7 @@ export function createCyberpunkGameTools(bridge: CetIpcBridge, limits?: () => Tu
             code: fw.instrumentedCode,
             ...(activeLimits && !/\bGame\b/.test(code) ? { recordTactics: true } : {}),
             ...(activeLimits?.nonlethal ? { nonlethal: true } : {}),
+            ...(activeLimits?.hostileRadius !== undefined ? { hostileRadius: activeLimits.hostileRadius } : {}),
             ...(activeLimits?.separateTransfer ? { separateTransfer: true } : {}),
             ...(activeLimits?.singleWeapon ? { dedicatedItems: true } : {}),
             ...(intentSummary !== undefined ? { intentSummary } : {})

@@ -32,12 +32,15 @@ export class PlaybackActivity {
     }
   }
 
-  settled(now: number, anchor: number, lastTranscript: number) {
+  settled(now: number, anchor: number, lastTranscript: number, fragment = "") {
     const last = this.voice.at(-1);
     // A quick filler may start just after a fast local receipt, then the
     // actual answer follows after a long pause.
+    // An unfinished word after a complete clause can be followed by more
+    // audio after >2s of silence. This affects capture only, never the score.
+    const quietMs = /[\p{L}\p{N}，,、；;]$/u.test(fragment.trimEnd()) ? 5000 : 2000;
     return last !== undefined && last >= anchor && now - anchor >= 6000 &&
-      now - Math.max(last, lastTranscript) >= 2000 && this.tailMs >= 1800;
+      now - Math.max(last, lastTranscript) >= quietMs && this.tailMs >= 1800;
   }
 
   get tailMs() {

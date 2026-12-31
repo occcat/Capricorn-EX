@@ -36,6 +36,8 @@ export function normalizeSpokenIntent(transcript: string): string {
     .replace(/(?:厄|恶)瑞[玻波博]斯(?=冲锋枪|那把黑墙|每秒伤害)/g, "厄瑞玻斯")
     // Count + faction + hostile role. Do not re-label unqualified people.
     .replace(/(?<=[\d一二两三四五六七八九十][个名])(?:论都|论刀|乱都|乱道)会(?=劫匪|敌人|打手|喽啰)/g, "乱刀会")
+    // Live sometimes quotes just the owner between a count and a named blade.
+    .replace(/(?<![负零一二两三四五六七八九十百千万点\d.+-])([一1]把)\s*(?:“和[歌鸽]子”|「和[歌鸽]子」|"和[歌鸽]子")\s*(?=的?武士刀,?\s*[尽禁进][忠中]丸)/g, "$1和歌子")
     .replace(/和鸽子(?=的?武士刀)/g, "和歌子")
     // A pause before the name of a single katana does not order a second one.
     .replace(/([一1]把(?:和歌子|荒坂三郎)的?武士刀),\s*(?=尽忠丸|[禁进尽][中忠]丸|觉)/g, "$1")

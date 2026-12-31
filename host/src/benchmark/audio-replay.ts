@@ -184,12 +184,12 @@ async function evaluate(scene: BenchmarkScenario, pcm: Buffer, port: number, fil
       await setTimeout(50);
       const now = clock();
       const lastVoice = voice.at(-1);
-      const lastTranscript = output.at(-1)?.at ?? 0;
+      const lastTranscript = output.at(-1);
       if (lastVoice && now - lastVoice < 250) hud = host.bridge.currentHud;
       animations.add(host.bridge.currentHud.animation);
       if (delegations.filter(item => item.text).length > receipts.length) continue;
       const anchor = receipts.at(-1)?.at ?? release;
-      if (playback.settled(now, anchor, lastTranscript)) break;
+      if (playback.settled(now, anchor, lastTranscript?.at ?? 0, lastTranscript?.text)) break;
       if ((!lastVoice || lastVoice < anchor) && now - anchor > 10000) break;
     }
     const tick = await sim.tick({ delta: 0.1, draw: true });

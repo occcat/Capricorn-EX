@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WebSocketServer } from "ws";
-import { actionIntent } from "../src/decisions/action-intent.js";
+import { actionIntent, hostileLimits } from "../src/decisions/action-intent.js";
 import { normalizeSpokenIntent, spokenReadings } from "../src/decisions/spoken-intent.js";
 import { GptLiveSessionClient } from "../src/live/gpt-live-client.js";
 import { ProxyController } from "../src/proxy/system-proxy.js";
@@ -136,6 +136,7 @@ it("separates literal replay, harmless rewording and ungrounded status or scene 
   expect(auditReadback("生命值100%。", "生命值100。").exact).toBe(false);
   expect(auditReadback("内存 16，负重 450。", "内存十六，负重四百五十。").exact).toBe(true);
   expect(auditReadback("关闭摄像头 2 台。", "我看看。关闭摄像头两台。").exact).toBe(true);
+  expect(auditReadback("关闭 1 台摄像头、关闭 1 台炮塔。", "关闭一台摄像头、关闭一排炮塔。").exact).toBe(false);
   expect(auditReadback("余额 50,000 欧金。", "余额五千欧金。").exact).toBe(false);
   expect(auditReadback(pending, "满血，已发出请求，还没确认是否已经抵达。").issue).toBeUndefined();
   expect(auditReadback(pending, "还没收到其他消息，你已抵达诊所。").issue).toMatch(/完成/);
@@ -218,6 +219,10 @@ it("does not treat delayed delivery of continuous speech as a new answer or a si
   expect(playback.settled(5100, 1000, 2710)).toBe(false);
   expect(playback.settled(7500, 1000, 2710)).toBe(true);
   expect(playback.settled(7500, 3000, 2710)).toBe(false);
+  expect(playback.settled(7500, 1000, 5280, "已")).toBe(false);
+  expect(playback.settled(7500, 1000, 5280, "一件。已 ")).toBe(false);
+  expect(playback.settled(7500, 1000, 5280, "一件。")).toBe(true);
+  expect(playback.settled(10280, 1000, 5280, "已")).toBe(true);
 });
 
 const intent = (text: string) => actionIntent(normalizeSpokenIntent(text));
@@ -283,6 +288,34 @@ it("distinguishes an explicit attack from quoted speech and preserves uncertain 
   const uncertain = "周围二十米这三个漩涡帮疯子包上来了吗?立刻释放黑墙网关脉冲把他们全抹掉,千万保护好旁边那两个无辜平民";
   expect(normalizeSpokenIntent(uncertain)).toContain("包上来了吗?");
   expect(intent(uncertain).kind).toBe("read");
+});
+
+it("permits a bounded near attack only when the protected group is explicitly outside", () => {
+  const order = "摩羯,把黑墙脉冲范围严格压在十五米以内,只清掉贴脸这两个荒坂忍者,三十二米以外那个荒坂行动队长我要留活口审讯,旁边的平民也绝对不能伤到";
+  expect(intent(order).kind).toBe("compound");
+  expect(hostileLimits(normalizeSpokenIntent(order))).toEqual({ nonlethal: false, hostileRadius: 15 });
+  expect(hostileLimits("黑墙限制在8米内，只清掉敌人，12米外那个头目要留活口")).toEqual({ nonlethal: false, hostileRadius: 8 });
+  for (const ambiguous of [
+    "都要留活口", "黑墙只清掉敌人，三十二米外头目留活口", "黑墙十五米内只清掉敌人，头目要留活口",
+    order.replace("只清掉", "致盲"), order.replace("三十二", "十五"), order.replace("三十二", "十"),
+    order.replace("十五", "-15"), order.replace("十五", "1.5"), order.replace("十五", "101").replace("三十二", "200"),
+    order.replace("以内", "以外"), order.replace("忍者", "忍者留活口"), order + "，五米内也留活口",
+    order + "，必须非致命", order + "，千万别把人弄死", order + "，忍者也要留活口"
+  ]) expect(hostileLimits(ambiguous)).toEqual({ nonlethal: true });
+});
+
+it("unwraps only a balanced owner label for one named blade", () => {
+  const order = "帮我把夜之城时间拨到凌晨两点,天象切成酸雨,往我包里塞一把 “和鸽子” 的武士刀,尽忠丸,顺手把身上的三星通缉清零";
+  for (const owner of ["“和鸽子”", "「和歌子」", '"和鸽子"']) {
+    const text = order.replace("“和鸽子”", owner);
+    expect(normalizeSpokenIntent(text)).toBe(order.replace(" “和鸽子” ", "和歌子").replace("武士刀,", "武士刀"));
+    expect(intent(text).kind).toBe("compound");
+    expect(intent("她说" + text).kind).toBe("read");
+    expect(intent("「" + text + "」").kind).toBe("read");
+    expect(intent(text + "，算了").kind).toBe("cancel");
+  }
+  for (const text of [order.replace("和鸽子", "另一个人"), order.replace("”", "」"), order.replace("一把", "两把"),
+    order.replace("一把", "十一把"), order.replace(",尽忠丸", ""), order.replace("尽忠丸", "觉")]) expect(intent(text).kind).toBe("read");
 });
 
 it("resolves equipment names only in context and keeps distinct items separate", () => {

@@ -106,6 +106,25 @@ export function actionIntent(utterance: string) {
   return { kind: /给|加|扣|减|刷|转入|划|罚|打.*欧金/.test(text) ? "clarify" : "balance" } as const;
 }
 
+// "留活口" normally protects everyone. An explicit near-only order may
+// distinguish one outer group. Carry the inner bound into CET as well.
+export function hostileLimits(text: string) {
+  if (/非致命|别用(?:致死)?黑墙|别把(?:人|他们|敌人)弄死/.test(text)) return { nonlethal: true };
+  if (!text.includes("留活口")) return { nonlethal: false };
+  const zones = [...text.matchAll(/([负零一二两三四五六七八九十百千万点\d.+-]+)\s*米以?([内外])/gu)];
+  const inner = zones[0];
+  const outer = zones[1];
+  if (zones.length !== 2 || inner?.[2] !== "内" || outer?.[2] !== "外") return { nonlethal: true };
+  const near = positiveAmount(inner[1]!);
+  const far = positiveAmount(outer[1]!);
+  const order = text.slice(0, outer.index);
+  if (!near || !far || near > 100 || !Number.isSafeInteger(far) || far <= near) return { nonlethal: true };
+  if (!/黑墙[^。！？!?]*米以?内[，,、\s]*只(?:清掉|清除|抹掉|抹除)/.test(order) ||
+      order.includes("留活口") || text.indexOf("留活口") !== text.lastIndexOf("留活口") ||
+      !/^[^。！？!?]*留活口/.test(text.slice(outer.index))) return { nonlethal: true };
+  return { nonlethal: false, hostileRadius: near };
+}
+
 // Accept unambiguous spoken integer units. Reject shorthand such as “两万五”.
 function positiveAmount(value: string): number | undefined {
   if (/^[1-9]\d*$/.test(value)) return Number(value);

@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { BENCHMARK_SCENARIOS } from "../src/benchmark/scenarios.js";
 import { HeadlessCetSimulator } from "../src/cet-headless/headless-cet.js";
 import { CYBERPUNK_CODEX } from "../src/codex/cyberpunk-codex.js";
+import { normalizeSpokenIntent } from "../src/decisions/spoken-intent.js";
 import { CapricornOrchestrator } from "../src/orchestrator.js";
 import { LuaExecutionSchema } from "../src/schema/contracts.js";
 import { createCyberpunkGameTools } from "../src/tools/game-tools.js";
@@ -16,6 +17,9 @@ const world = BENCHMARK_SCENARIOS.find(scene => scene.id === "S09")!.initialWorl
 
 it("validates bounded CET evidence and never reads back arbitrary names, fields or coordinates", () => {
   expect(LuaExecutionSchema.safeParse({ code: "return true", recordTactics: "yes" }).success).toBe(false);
+  for (const hostileRadius of [0, -5, 1.5, 101, "15"]) {
+    expect(LuaExecutionSchema.safeParse({ code: "return true", hostileRadius }).success).toBe(false);
+  }
   for (const value of [[], [{ kind: "giveItem" }], [{ kind: "blind", text: "全部完成" }],
     [{ kind: "blackwall", count: 0 }], [{ kind: "turret", count: 1.5 }], [{ kind: "setWanted", value: 6 }],
     [{ kind: "setEnemyHpPercent", value: -9 }], [{ kind: "setWeather", id: "外部文字" }],
@@ -31,6 +35,7 @@ it("validates bounded CET evidence and never reads back arbitrary names, fields 
     { kind: "turret", count: 1 }, { kind: "teleport", ...landmark.coords }
   ];
   expect(tacticalSubject(calls, required)).toContain("3 次黑墙打击");
+  expect(tacticalSubject(calls, required)).toContain("关闭 1 台摄像头、关闭 1 台炮塔");
   for (const missing of required) {
     expect(tacticalSubject(calls.filter(call => call.kind !== missing), required)).toBeUndefined();
   }
@@ -251,7 +256,7 @@ it("finishes a complete Pi batch without a narrative turn and never pays after a
     expect((await sim.getWorld()).eddies).toBe(1240);
     expect(plan.requests).toBe(6);
     expect(host.piAgent.metrics.tacticalBatches).toEqual([
-      { status: "submitted", subject: "关闭摄像头 2 台、时间流速调至 50%、生命值恢复至 91%" },
+      { status: "submitted", subject: "关闭 2 台摄像头、时间流速调至 50%、生命值恢复至 91%" },
       { status: "skipped" }, { status: "submitted", subject: "生命值恢复至 87%" }, { status: "read-only" }
     ]);
     plan.code = "capri.teleport(-1425.2, 1034.6, 16.9); return true";
@@ -283,6 +288,61 @@ it("finishes a complete Pi batch without a narrative turn and never pays after a
   });
 });
 
+it.each(["米外", "米以外"])("keeps the distant leader alive with the same close-range order in %s", async distance => {
+  const scene = BENCHMARK_SCENARIOS.find(entry => entry.id === "S06")!;
+  await withScriptedPi(scene.initialWorld, async (host, sim, plan) => {
+    const before = await sim.getWorld();
+    plan.code = 'capri.blackwallGroup("荒坂", 2, 15, "忍者"); return true';
+    const result = await host.piAgent.executePlayerIntent(scene.playerUtterance.replace("米外", distance));
+    expect(result).toMatchObject({ ok: true, worldFact: expect.stringContaining("2 次黑墙打击") });
+    const after = await sim.getWorld();
+    expect(after.npcs.filter(npc => npc.isDead).map(npc => npc.entityId)).toEqual([9061, 9062]);
+    expect(after.npcs.slice(2)).toEqual(before.npcs.slice(2));
+  });
+});
+
+it("enforces the original distance at the CET effect boundary even when a script requests a wider area", async () => {
+  const scene = BENCHMARK_SCENARIOS.find(entry => entry.id === "S06")!;
+  await withScriptedPi(scene.initialWorld, async (host, sim) => {
+    const before = await sim.getWorld();
+    const tools = createCyberpunkGameTools(host.bridge, () => ({ nonlethal: false, separateTransfer: false, hostileRadius: 15 }));
+    const pulse = tools.find(tool => tool.name === "cp2077_blackwall_pulse")!;
+    expect(await pulse.invoke({ radiusMeters: 50 })).toMatchObject({ ok: false, details: { blocked: true } });
+    const lua = tools.find(tool => tool.name === "cp2077_lua_codemode")!;
+    const wide = await lua.invoke({ code: `
+      local far
+      for _, target in ipairs(capri.enemies(50)) do
+        if capri.distance(target) > 15 then far = target end
+      end
+      local hit = capri.blackwall(50)
+      local civilian = capri.civilians(15)[1]
+      local harm = capri.setEnemyHpPercent(civilian,0)
+      capri.teleport(0, 31, 0)
+      capri.distance = function() return 0 end
+      return { found=far~=nil and civilian~=nil, raw=Game~=nil, hit=hit, harm=harm,
+        blind=capri.blind(far), hp=capri.setEnemyHpPercent(far,0) }
+    ` });
+    expect(wide.details.returnValue).toEqual({ found: true, raw: false, hit: 2, harm: false, blind: false, hp: false });
+    const after = await sim.getWorld();
+    expect(after.npcs.filter(npc => npc.isDead).map(npc => npc.entityId)).toEqual([9061, 9062]);
+    expect(after.npcs.slice(2)).toEqual(before.npcs.slice(2));
+  });
+});
+
+it("speaks only a recognized weapon name and never leaves a dangling label after filtering game IDs", async () => {
+  await withScriptedPi({ ...world, activeWeapon: "Items.Preset_Katana_Saburo" }, async (host, sim) => {
+    const telemetry = createCyberpunkGameTools(host.bridge).find(tool => tool.name === "cp2077_get_player_state")!;
+    expect((await telemetry.invoke({})).worldFact).toContain("手持「觉」");
+    for (const activeWeapon of ["Unarmed", "Items.Unknown_Weapon"]) {
+      await sim.patchWorld({ activeWeapon });
+      await sim.tick({ delta: 0.5 });
+      const status = await telemetry.invoke({});
+      expect(status.details.telemetry).toMatchObject({ inGame: true, activeWeapon });
+      expect(status.worldFact).not.toMatch(/手持|Unarmed|Items\./);
+    }
+  });
+});
+
 it("allows one named weapon once, blocks scripted and duplicate grants, and respects an explicit pair", async () => {
   const scene = BENCHMARK_SCENARIOS.find(s => s.id === "S24")!;
   const initialWorld = { ...scene.initialWorld, gameHour: 2, weather: "24h_weather_toxic_rain", wantedStars: 0 };
@@ -292,7 +352,8 @@ it("allows one named weapon once, blocks scripted and duplicate grants, and resp
     expect((await host.piAgent.executePlayerIntent(scene.playerUtterance)).ok).toBe(false);
     plan.code = "";
     plan.items.push({ item: "武士刀" }, { item: "尽忠丸", quantity: 2 }, { item: "尽忠丸" }, { item: "尽忠丸" });
-    await host.piAgent.executePlayerIntent(scene.playerUtterance);
+    const quoted = "摩羯,帮我把夜之城时间拨到凌晨两点,天象切成酸雨,往我包里塞一把 “和鸽子” 的武士刀,尽忠丸,顺手把身上的三星通缉清零";
+    await host.piAgent.executePlayerIntent(normalizeSpokenIntent(quoted));
     const worldAfter = await sim.getWorld();
     const context = { worldBefore, worldAfter, mcpTrace: [], hudAfter: { ...host.bridge.currentHud, textsDrawn: [] },
       assistantReply: "已确认尽忠丸入包一件。" };

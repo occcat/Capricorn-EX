@@ -502,6 +502,15 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
         return math.sqrt(dx * dx + dy * dy + dz * dz)
     end
 
+    -- Freeze the origin before any scripted movement. A missing position
+    -- cannot prove that a target is inside the requested range.
+    local hostileRadius = limits and limits.hostileRadius
+    local origin = hostileRadius and extractCoords(capri.player())
+    local distance = capri.distance
+    local function withinHostileRadius(target)
+        return not hostileRadius or (origin and isEntityHostile(target) and distance(target, origin) <= hostileRadius)
+    end
+
     function capri.lookAt()
         local player = capri.player()
         if not player or not Game or type(Game.GetTargetingSystem) ~= "function" then
@@ -685,7 +694,7 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
     end
 
     function capri.applyEffect(targetOrId, effectId)
-        if targetOrId == nil or type(effectId) ~= "string" or effectId == "" then
+        if targetOrId == nil or type(effectId) ~= "string" or effectId == "" or not withinHostileRadius(targetOrId) then
             return false
         end
         if effectId:lower():find("hauntedblackwallforcekill", 1, true) and
@@ -773,7 +782,7 @@ local function createCapriApi(logs, allowlistedFacts, scan, limits)
     end
 
     function capri.setEnemyHpPercent(target, pct)
-        if target == nil or not Game or type(Game.GetStatPoolsSystem) ~= "function" then
+        if target == nil or not withinHostileRadius(target) or not Game or type(Game.GetStatPoolsSystem) ~= "function" then
             return false
         end
         local eid = resolveEntityId(target)
@@ -1313,7 +1322,7 @@ function M.eval(instrumentedCode, options)
         }
     end
 
-    local restricted = options and (options.nonlethal or options.separateTransfer or options.recordTactics or options.dedicatedItems)
+    local restricted = options and (options.nonlethal or options.hostileRadius or options.separateTransfer or options.recordTactics or options.dedicatedItems)
     local wrappedSource = SHADOW_PREAMBLE .. (restricted and "local Game = nil;\n" or "") .. instrumentedCode .. "\nend"
     local factory, compileErr = compiler(wrappedSource, "=@capricorn_codemode")
     if not factory then

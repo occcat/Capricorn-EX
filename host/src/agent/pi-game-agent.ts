@@ -11,7 +11,7 @@ import {
   type AgentSession
 } from "@earendil-works/pi-coding-agent";
 import { CYBERPUNK_CODEX } from "../codex/cyberpunk-codex.js";
-import { actionIntent } from "../decisions/action-intent.js";
+import { actionIntent, hostileLimits } from "../decisions/action-intent.js";
 import { isBlackwallDiscussion, type OpenAiDecisionRouter } from "../decisions/openai-decisions.js";
 import type { CetIpcBridge } from "../ipc/cet-ipc-bridge.js";
 import { requiredTactics } from "../tools/tactical-receipt.js";
@@ -278,8 +278,7 @@ export class PiGameAgent {
     });
     try {
       await this.limits.run({
-        nonlethal: /非致命|别用(?:致死)?黑墙|别把(?:人|他们|敌人)弄死/.test(utterance) ||
-          (/留活口/.test(utterance) && !/米外[^。！!]*留活口/.test(utterance)),
+        ...hostileLimits(utterance),
         separateTransfer: Boolean(transfer),
         singleWeapon: single && { id: single.id, used: false },
         requiredTactics: required

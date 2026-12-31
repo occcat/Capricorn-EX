@@ -165,6 +165,7 @@ export const LuaExecutionSchema = z.object({
   code: z.string().min(1),
   intentSummary: z.string().optional(),
   nonlethal: z.boolean().optional(),
+  hostileRadius: z.number().int().min(1).max(100).optional(),
   separateTransfer: z.boolean().optional(),
   dedicatedItems: z.boolean().optional(),
   recordTactics: z.boolean().optional(),

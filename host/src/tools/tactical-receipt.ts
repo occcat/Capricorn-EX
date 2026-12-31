@@ -36,8 +36,8 @@ export function tacticalSubject(data: unknown, required: readonly TacticalCall["
 
 function describeCall(call: TacticalCall) {
   switch (call.kind) {
-    case "camera": return "关闭摄像头 " + call.count + " 台";
-    case "turret": return "关闭炮塔 " + call.count + " 台";
+    case "camera": return "关闭 " + call.count + " 台摄像头";
+    case "turret": return "关闭 " + call.count + " 台炮塔";
     case "devices": return "关闭安防设备 " + call.count + " 台";
     case "blackwall": return "黑墙打击";
     case "setTimeDilation": return "时间流速调至 " + Number((call.value * 100).toFixed(2)) + "%";
