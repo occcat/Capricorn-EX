@@ -339,6 +339,13 @@ local function drawHud(config, hud)
     drawOption(config, hud, "hudOpacity")
     drawOption(config, hud, "allowSwarmEyes")
     drawOption(config, hud, "allowBlackwall")
+    if hud.portraitFailed() then
+        note("portrait_missing", true)
+        if ImGui.Button(i18n.t("btn_portrait") .. "###retryPortrait") then
+            hud.retryPortrait()
+            hud.triggerPreview("idle")
+        end
+    end
     section("preview")
     local available = ImGui.GetContentRegionAvail()
     local widest = 0

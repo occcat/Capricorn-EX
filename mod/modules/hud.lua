@@ -5,6 +5,8 @@ local M = {
     previewUntilTime = 0,
     previewState = "idle",
     release = portrait.release,
+    portraitFailed = portrait.failed,
+    retryPortrait = portrait.retry,
     states = {
         "idle", "listening", "speaking", "thinking", "playful",
         "teasing", "combat_high", "swarm_eyes", "blackwall_breach"
@@ -147,14 +149,20 @@ local function drawPanel(settings, host, preview, scale, pad, line, width, heigh
     ImGui.ImDrawListAddQuadFilled(list, left, top, tip, top, tip-pad, top+headerH, left-pad, top+headerH, accent)
     ImGui.ImDrawListAddText(list, textX, top+math.floor(pad/2), ink, title)
 
-    -- Audio amplitude controls the spectrum. Idle has only a thin baseline.
+    -- A single incoming sweep denotes an open microphone. Only the actual
+    -- reply envelope drives a voice spectrum.
     local span = right - pad - tip
     local bars = math.min(23, math.floor(span / math.max(3, 4*scale)))
     local midY = top + headerH * 0.5
+    local sweep = (frame.age % 1.3) / 1.3
     for n = 1, bars do
-        local wave = math.abs(math.sin(n*1.32 + frame.time*9) * math.cos(n*0.41 - frame.time*5))
-        local input = frame.state == "listening" and 0.55 or frame.voice
-        local energy = input * wave + 0.28 * frame.interference
+        local energy = 0
+        if frame.state == "listening" then
+            energy = math.max(0, 1 - 5*math.abs(n/bars - 1.2 + sweep*1.4))
+        elseif frame.voice > 0.005 then
+            energy = frame.voice * math.abs(math.sin(n*1.32 + frame.time*9) * math.cos(n*0.41 - frame.time*5))
+        end
+        energy = energy + 0.25 * frame.interference
         local half = 1 + energy * (headerH*0.36)
         local px = tip + (n-1)*span/bars
         ImGui.ImDrawListAddRectFilled(list, px, midY-half, px + span/bars*0.56, midY+half, accent, 0)

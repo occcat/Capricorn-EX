@@ -51,6 +51,14 @@ function M.release()
     texture, preparedSide = nil, nil
 end
 
+function M.failed()
+    return texture == false
+end
+
+function M.retry()
+    if texture == false then texture = nil end
+end
+
 local function drawLayer(layer, x, y, unit)
     for _, tile in ipairs(layer) do
         ImGui.SetCursorScreenPos(x + tile.x * unit, y + tile.y * unit)
@@ -58,11 +66,40 @@ local function drawLayer(layer, x, y, unit)
     end
 end
 
--- The state clock starts on entry. A damped response keeps amplitude, lift
--- and tension continuous through interrupts and across different frame rates.
+-- Each key is elapsed seconds, lift and shard spread in source pixels. The
+-- last pose holds until the next cue. Anticipation precedes the quick poses.
+local poses = {
+    idle = { { 0, 0, 0 } },
+    listening = { { 0, 0, 0 }, { 0.12, 30, -24 }, { 0.38, 13, -14 } },
+    speaking = { { 0, 0, 0 }, { 0.10, 16, 25 }, { 0.31, 0, 6 } },
+    thinking = { { 0, 0, 0 }, { 0.18, -14, -9 }, { 0.62, 13, 12 } },
+    playful = { { 0, 0, 0 }, { 0.12, -22, -14 }, { 0.32, 52, 37 }, { 0.54, -5, 12 },
+        { 0.72, 25, 24 }, { 1.04, 0, 9 } },
+    teasing = { { 0, 0, 0 }, { 0.36, -23, -6 }, { 0.49, 16, 33 }, { 0.86, -6, 12 } },
+    combat_high = { { 0, 0, 0 }, { 0.10, 38, 52 }, { 0.26, 19, 30 } },
+    swarm_eyes = { { 0, 0, 0 }, { 0.20, -12, -18 }, { 0.52, 17, 36 }, { 0.97, 6, 23 } },
+    blackwall_breach = { { 0, 0, 0 }, { 0.15, -24, -20 }, { 0.28, 24, 39 }, { 0.42, -9, 16 }, { 0.69, 11, 38 } }
+}
+
+local function poseAt(keys, age)
+    local prev = keys[1]
+    for i = 2, #keys do
+        local nextKey = keys[i]
+        if age < nextKey[1] then
+            local t = (age - prev[1]) / (nextKey[1] - prev[1])
+            t = t * t * (3 - 2 * t)
+            return prev[2] + (nextKey[2] - prev[2])*t, prev[3] + (nextKey[3] - prev[3])*t
+        end
+        prev = nextKey
+    end
+    return prev[2], prev[3]
+end
+
+-- Carry the previous pose through interruptions, even at low frame rates.
 local frame = { voice = 0, lift = 0, spread = 0, interference = 0 }
 function M.advance(now, state, audio, glitch, restart)
     if state ~= frame.state or restart then
+        frame.fromLift, frame.fromSpread = frame.lift, frame.spread
         frame.state, frame.entered = state, now
     end
     local dt = frame.time and math.max(0, now - frame.time) or 1
@@ -72,25 +109,11 @@ function M.advance(now, state, audio, glitch, restart)
     local voice = (state == "speaking" or state == "swarm_eyes" or state == "blackwall_breach")
         and math.min(1, math.sqrt(math.max(0, audio))) or 0
     frame.voice = frame.voice + (voice - frame.voice) * (1 - math.exp(-dt / (voice > frame.voice and 0.042 or 0.14)))
-    local lift, spread = 0, 0
-    if state == "listening" then
-        lift, spread = 17, -16
-    elseif state == "thinking" then
-        lift, spread = 10, 12
-    elseif state == "playful" then
-        lift, spread = 48 * math.max(0, math.sin(age * 5.4)) ^ 3, 24
-    elseif state == "teasing" then
-        lift, spread = -10, 18
-    elseif state == "combat_high" then
-        lift, spread = 26, 38
-    elseif state == "swarm_eyes" then
-        lift, spread = 8, 30
-    elseif state == "blackwall_breach" then
-        lift, spread = 12, 42
-    end
+    local lift, spread = poseAt(poses[state], age)
+    local mix = math.min(1, age / 0.10)
+    frame.lift = frame.fromLift + (lift - frame.fromLift) * mix
+    frame.spread = frame.fromSpread + (spread - frame.fromSpread) * mix
     local blend = 1 - math.exp(-dt / 0.09)
-    frame.lift = frame.lift + (lift - frame.lift) * blend
-    frame.spread = frame.spread + (spread - frame.spread) * blend
     local noise = math.max(0, math.min(1, glitch / 3))
     frame.interference = frame.interference + (noise - frame.interference) * blend
     return frame
@@ -103,7 +126,8 @@ end
 -- The visor and jaw stay registered to the body. Only the eyelids, eye
 -- highlights and the white triangular mouth change over the source artwork.
 local function expression(list, x, y, u, ink, lime)
-    local wink = frame.state == "teasing" or frame.state == "playful"
+    local wink = frame.state == "teasing"
+    local smile = frame.state == "playful" and pulse(frame.age % 2.12, 0.36, 0.33) or 0
     local blink = pulse(frame.age % 3.73, 2.82, 0.115)
     local white = ImGui.GetColorU32(1, 1, 1, 1)
     for eye = 1, 2 do
@@ -111,7 +135,11 @@ local function expression(list, x, y, u, ink, lime)
         local lid = eye == 2 and wink and math.max(blink, pulse(frame.age % 2.27, 0.54, 0.29) * 2) or blink
         local radius = math.max(2.05, 16 * u)
         ImGui.ImDrawListAddCircleFilled(list, ex, ey, radius, ink)
-        if lid > 0.16 then
+        if smile > 0.25 then
+            local r = radius * 0.94
+            ImGui.ImDrawListAddLine(list, ex-r, ey+r*0.3, ex, ey-r*0.5, lime, math.max(1, 7*u))
+            ImGui.ImDrawListAddLine(list, ex, ey-r*0.5, ex+r, ey+r*0.3, lime, math.max(1, 7*u))
+        elseif lid > 0.16 then
             local h = (1 - math.min(1, lid)) * 11 * u
             ImGui.ImDrawListAddLine(list, ex - 12 * u, ey, ex, ey - h, lime, math.max(1, u * 6))
             ImGui.ImDrawListAddLine(list, ex, ey - h, ex + 12 * u, ey, lime, math.max(1, u * 6))
@@ -124,11 +152,11 @@ local function expression(list, x, y, u, ink, lime)
     end
 
     local open = frame.voice * (0.78 + 0.22 * math.sin(frame.time * 29))
-    local half = (wink and 25 or 20) - 4 * open
+    local half = (wink and 25 or 20) + 7*smile - 4*open
     ImGui.ImDrawListAddQuadFilled(list, x + 668*u, y + 554*u, x + 720*u, y + 551*u,
         x + 696*u, y + 585*u, x + 678*u, y + 575*u, ink)
     ImGui.ImDrawListAddTriangleFilled(list, x + (694-half)*u, y + 558*u, x + (694+half)*u,
-        y + (wink and 551 or 555)*u, x + 693*u, y + (571 + 21*open)*u, white)
+        y + (wink and 551 or 555)*u, x + 693*u, y + (571 + 10*smile + 21*open)*u, white)
 end
 
 local function field(list, x, y, u, lime, pink)
@@ -155,7 +183,7 @@ local function field(list, x, y, u, lime, pink)
             local r = 17*u
             ImGui.ImDrawListAddQuadFilled(list, cx, cy-r, cx+r, cy, cx, cy+r, cx-r, cy, lime)
         end
-    elseif state == "playful" or state == "teasing" then
+    elseif state == "playful" then
         for n = 1, 3 do
             local phase = (age * 0.85 + n * 0.36) % 1
             local cx = x + (n == 2 and 390 or 827 + n * 68)*u
@@ -164,12 +192,20 @@ local function field(list, x, y, u, lime, pink)
             ImGui.ImDrawListAddQuadFilled(list, cx, cy-r, cx+r*0.2, cy, cx, cy+r, cx-r*0.2, cy, lime)
             ImGui.ImDrawListAddQuadFilled(list, cx-r, cy, cx, cy-r*0.17, cx+r, cy, cx, cy+r*0.17, lime)
         end
+    elseif state == "teasing" then
+        -- A single travelling glint punctuates the wink.
+        local phase = age % 2.27
+        local power = pulse(phase, 0.54, 0.34)
+        local cx, cy = x + (804 + phase * 123)*u, y + (681 - phase * 56)*u
+        local r = power * 77*u
+        ImGui.ImDrawListAddQuadFilled(list, cx-r, cy, cx, cy-r*0.22, cx+r, cy, cx, cy+r*0.22, lime)
+        ImGui.ImDrawListAddQuadFilled(list, cx, cy-r, cx+r*0.2, cy, cx, cy+r, cx-r*0.2, cy, lime)
     elseif state == "combat_high" then
         for side = -1, 1, 2 do
             for n = 0, 2 do
-                local edge = x + (616 + side * (475 - n*36 + 22*math.sin(age * 6)))*u
-                local cy = y + (780 + 24*n)*u
-                ImGui.ImDrawListAddLine(list, edge, cy, edge + side * 105*u, cy - 140*u, pink, 14*u)
+                local edge = x + (686 + side * (151 + n*39 + 18*math.sin(age * 6)))*u
+                local cy = y + (729 + 18*n)*u
+                ImGui.ImDrawListAddLine(list, edge, cy, edge + side * 66*u, cy - 101*u, pink, 14*u)
             end
         end
     elseif state == "blackwall_breach" then
@@ -203,7 +239,7 @@ function M.draw(list, x, y, side)
     local ink = ImGui.GetColorU32(0.065, 0.015, 0.095, 1)
     local lime = ImGui.GetColorU32(0.16, 1, 0.66, 1)
     local pink = ImGui.GetColorU32(1, 0.06, 0.3, 1)
-    local spread = frame.spread + frame.voice * 23
+    local spread = math.min(62, frame.spread + frame.voice * 23)
     local float = math.sin(now * 1.84) * 19 + math.sin(now * 3.68) * 4
     local bodyY = y + (float - frame.lift - frame.voice * 13) * u
     field(list, x, bodyY, u, lime, pink)
@@ -232,7 +268,8 @@ function M.draw(list, x, y, side)
         for n, point in ipairs(eyes) do
             local cx, cy = x + point[1]*u, bodyY + point[2]*u
             local w = (35 + n%3 * 8)*u
-            local h = (1 - pulse((age + n*0.24) % 2.3, 1, 0.24)) * w * 0.62
+            local reveal = math.max(0, math.min(1, (age - n * 0.055) * 9))
+            local h = reveal * (1 - pulse((age + n*0.24) % 2.3, 1, 0.24)) * w * 0.62
             ImGui.ImDrawListAddQuadFilled(list, cx-w, cy, cx, cy-h, cx+w, cy, cx, cy+h, ink)
             if h > 1 then
                 ImGui.ImDrawListAddCircleFilled(list, cx, cy, h*0.76, lime)

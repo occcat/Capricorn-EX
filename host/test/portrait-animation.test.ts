@@ -1,4 +1,4 @@
-import { unlink, writeFile } from "node:fs/promises";
+import { copyFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HeadlessCetSimulator } from "../src/cet-headless/headless-cet.js";
@@ -111,7 +111,13 @@ describe("Capri screen-space animation in real LuaJIT frames", () => {
     if (fault === "missing") await unlink(asset);
     if (fault === "corrupt") await writeFile(asset, "invalid");
     if (fault === "gpu") {
-      await sim.evalModChunk('ImGui.LoadTexture = function() error("texture load failed") end');
+      await sim.evalModChunk(`
+        local load = ImGui.LoadTexture
+        ImGui.LoadTexture = function()
+          ImGui.LoadTexture = load
+          error("texture load failed")
+        end
+      `);
     }
     await sim.setOverlay(true);
     await bridge.updateHud({ animation: "speaking", captionPrimary: "字幕仍在" });
@@ -122,6 +128,13 @@ describe("Capri screen-space animation in real LuaJIT frames", () => {
     expect(frame.textsDrawn).toContain("字幕仍在");
     expect(frame.uiTrace.some((entry) => entry.kind === "image")).toBe(false);
     expect(frame.uiTrace.some((entry) => entry.label.endsWith("###preview_speaking"))).toBe(true);
+    expect(frame.uiTrace.some((entry) => entry.label === "重新加载立绘###retryPortrait")).toBe(true);
+    await copyFile(join(sim.modRoot, "assets", "capri.png"), asset);
+    await sim.tick({ ui: { tab: "hud", input: { retryPortrait: true } } });
+    const restored = await sim.tick({ ui: { tab: "hud" } });
+    expect(restored.logs).toEqual([]);
+    expect(restored.uiTrace.some((entry) => entry.kind === "image")).toBe(true);
+    expect(restored.uiTrace.some((entry) => entry.label.endsWith("###retryPortrait"))).toBe(false);
   });
 
   it("smooths actual audio at 30, 60 and 144 Hz and resets the preview clock on replay", async () => {
@@ -162,7 +175,7 @@ describe("Capri screen-space animation in real LuaJIT frames", () => {
       ["blackwall_breach", "允许黑墙协议与侵蚀投影", "line"]
     ] as const) {
       await bridge.updateHud({ animation, glitchLevel: 3 });
-      const enabled = await sim.tick({ delta: 0.1, ui: {} });
+      const enabled = await sim.tick({ delta: 0.1, frames: 8, ui: {} });
       await sim.setNativeOption(label, false);
       const disabled = await sim.tick({ delta: 0.1, ui: {} });
       expect(enabled.logs).toEqual([]);
