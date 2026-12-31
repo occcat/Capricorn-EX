@@ -1,35 +1,60 @@
-<svg viewBox="0 0 1200 320" xmlns="http://www.w3.org/2000/svg">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title">
+  <title id="title">Capricorn-EX · 摩羯 · 赛博朋克 2077 实时语音伴侣</title>
+  <!-- 编辑时从仓库读取原贴图。README 使用 2400 × 800 的独立 PNG，避免远端禁用 SVG 外链。 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#09050d"/>
-      <stop offset="55%" stop-color="#14081c"/>
-      <stop offset="100%" stop-color="#07151f"/>
-    </linearGradient>
-    <linearGradient id="crimson" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#ff2a5f"/>
-      <stop offset="100%" stop-color="#ff6b8b"/>
-    </linearGradient>
-    <linearGradient id="cyan" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#22f3ff"/>
-      <stop offset="100%" stop-color="#3186ff"/>
-    </linearGradient>
+    <radialGradient id="signal" cx="80%" cy="52%" r="55%" gradientTransform="translate(0 -0.68) scale(1 2.3)">
+      <stop stop-color="#214259"/>
+      <stop offset=".48" stop-color="#0f1e32"/>
+      <stop offset="1" stop-color="#070915"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M0 40V0H40" fill="none" stroke="#76d4ef" stroke-opacity=".10"/>
+      <path d="M0 0h2v2H0z" fill="#8cd5e3" fill-opacity=".32"/>
+    </pattern>
+    <path id="C" d="M13 0H52V17H21L18 20V63H52V80H0V13Z"/>
+    <path id="R" fill-rule="evenodd" d="M0 0H53V41L43 51L55 80H35L25 54H18V80H0ZM18 16V38H31L35 34V16Z"/>
   </defs>
 
-  <rect x="0" y="0" width="1200" height="320" rx="20" fill="url(#bg)"/>
-  <line x1="48" y1="48" x2="1152" y2="48" stroke="#ff2a5f" stroke-opacity="0.28" stroke-width="1"/>
-  <line x1="48" y1="272" x2="1152" y2="272" stroke="#22f3ff" stroke-opacity="0.28" stroke-width="1"/>
+  <rect width="1200" height="400" fill="url(#signal)"/>
+  <path fill="url(#grid)" d="M870 0H1200V400H625Z"/>
+  <path fill="#67dce9" opacity=".05" d="M864 0H898L653 400H619ZM1160 0H1200V400H915Z"/>
+  <g fill="none" stroke="#6ae0ee" transform="translate(968 200)">
+    <circle r="174" stroke-opacity=".2"/>
+    <circle r="180" stroke-opacity=".45" stroke-width="5" stroke-dasharray="1 9.47"/>
+    <path d="M-181 0H-197M181 0H197" stroke-width="2"/>
+  </g>
+  <path fill="#ff0054" d="M0 0H314L297 8H0ZM1100 400H1200V302Z"/>
+  <path fill="#ff0054" d="M1078 400H1087L1200 287V278ZM1066 400H1069L1200 269V266Z"/>
 
-  <rect x="76" y="76" width="168" height="168" rx="34" fill="#180a22" stroke="#ff2a5f" stroke-width="2"/>
-  <circle cx="160" cy="154" r="52" fill="#d91642" fill-opacity="0.9"/>
-  <rect x="128" y="132" width="64" height="52" rx="22" fill="#fce3e8"/>
-  <rect x="124" y="118" width="72" height="20" rx="10" fill="#f31d4c"/>
-  <rect x="132" y="112" width="56" height="6" rx="3" fill="#22f3ff"/>
-  <rect x="140" y="148" width="12" height="10" rx="5" fill="#e0123c"/>
-  <rect x="168" y="150" width="12" height="6" rx="3" fill="#e0123c"/>
-  <rect x="152" y="168" width="16" height="4" rx="2" fill="#e0123c"/>
+  <g font-family="'JetBrains Mono', monospace" font-size="21" font-weight="bold" letter-spacing="3">
+    <path fill="#ff0054" d="M74 86H86L77 104H65ZM92 86H104L95 104H83ZM110 86H122L113 104H101Z"/>
+    <text x="140" y="103" fill="#a7c4db">CYBERPUNK 2077</text>
+    <path d="M379 95H536L547 84H667" stroke="#425267" fill="none"/>
+  </g>
 
-  <text x="284" y="122" fill="#22f3ff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" letter-spacing="3">PROJECT CAPRICORN // ARASAKA RELIC CONSTRUCT</text>
-  <text x="284" y="182" fill="url(#crimson)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="56" font-weight="800">Capricorn-EX · 摩羯</text>
-  <text x="284" y="226" fill="#d8dce6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22">《赛博朋克 2077》全双工脑内实时语音伴侣 · OpenAI GPT-Live + Decisions 人设隔离 + Pi 纯游戏沙箱</text>
-  <rect x="284" y="246" width="160" height="4" rx="2" fill="url(#cyan)"/>
+  <!-- CAPRICORN-EX -->
+  <g transform="translate(84 137) skewX(-11) scale(1.035 1.14)" fill="#eff9ff" fill-rule="evenodd">
+    <use xlink:href="#C"/>
+    <path transform="translate(58)" d="M0 13L13 0H54V80H36V54H18V80H0ZM18 20V38H36V16H22Z"/>
+    <path transform="translate(118)" d="M0 0H52V42L40 54H18V80H0ZM18 16V38H30L34 34V16Z"/>
+    <use xlink:href="#R" x="176"/>
+    <path d="M237 0H254V80H237Z"/>
+    <use xlink:href="#C" x="261"/>
+    <path transform="translate(319)" d="M13 0H54V67L41 80H0V13ZM18 20V64H32L36 60V16H22Z"/>
+    <use xlink:href="#R" x="380"/>
+    <path transform="translate(440)" d="M0 80V0H18L38 43V0H55V80H37L17 37V80Z"/>
+    <path fill="#ff0054" d="M502 34H532V50H502Z"/>
+    <path fill="#23ffb2" d="M539 0H589V16H557V32H584V48H557V64H589V80H539Z
+                              M594 0H615L625 24L636 0H656L636 39L657 80H636L625 55L614 80H593L614 39Z"/>
+  </g>
+
+  <g font-family="'Heiti SC', 'Noto Sans CJK SC', sans-serif">
+    <text x="65" y="310" fill="#23ffb2" font-size="45" font-weight="bold" letter-spacing="5">摩羯</text>
+    <path stroke="#466075" stroke-width="2" d="M188 277l-8 33"/>
+    <text x="208" y="306" font-size="28" font-weight="bold" letter-spacing="3" fill="#d6e6f8">全双工实时语音伴侣</text>
+  </g>
+  <path stroke="#23ffb2" stroke-width="5" d="M518 292v4M528 289v10M538 285v18M548 291v6M558 281v26M568 273v42M578 286v16M588 290v8M598 287v14M608 283v22M618 290v8M628 292v4M638 285v18M648 279v30M658 288v12M668 292v4M678 292v4"/>
+
+  <image x="778" y="13" width="374" height="374" xlink:href="../../mod/assets/capri.png"/>
 </svg>
